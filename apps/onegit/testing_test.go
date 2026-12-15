@@ -28,7 +28,8 @@ func tempDir(t *testing.T) string {
 // recursive removal succeeds on Windows.
 func chmodWritable(root string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		// Chmod follows symbolic links, which may point back at root.
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
