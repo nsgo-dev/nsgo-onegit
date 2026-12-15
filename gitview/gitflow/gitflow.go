@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 const defaultTimeout = 60 * time.Second
@@ -77,10 +77,52 @@ func (c Config) ReleaseTag(prefix, name string) string {
 	return c.VersionTagPrefix + short
 }
 
+// Client runs Git Flow on Host, or on the local machine when Host is nil.
+// The package's functions use the local machine.
+type Client struct {
+	Host host.Host
+}
+
+func DefaultConfig(ctx context.Context, repoPath string) Config {
+	return Client{}.DefaultConfig(ctx, repoPath)
+}
+
+func Status(ctx context.Context, repoPath string) (Config, bool, error) {
+	return Client{}.Status(ctx, repoPath)
+}
+
+func Init(ctx context.Context, repoPath string, cfg Config) error {
+	return Client{}.Init(ctx, repoPath, cfg)
+}
+
+func StartFeature(ctx context.Context, repoPath string, cfg Config, name string) error {
+	return Client{}.StartFeature(ctx, repoPath, cfg, name)
+}
+
+func StartRelease(ctx context.Context, repoPath string, cfg Config, name string) error {
+	return Client{}.StartRelease(ctx, repoPath, cfg, name)
+}
+
+func StartHotfix(ctx context.Context, repoPath string, cfg Config, name string) error {
+	return Client{}.StartHotfix(ctx, repoPath, cfg, name)
+}
+
+func FinishFeature(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+	return Client{}.FinishFeature(ctx, repoPath, cfg, name, opts)
+}
+
+func FinishRelease(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+	return Client{}.FinishRelease(ctx, repoPath, cfg, name, opts)
+}
+
+func FinishHotfix(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+	return Client{}.FinishHotfix(ctx, repoPath, cfg, name, opts)
+}
+
 // DefaultConfig returns sensible default Git Flow settings for repoPath,
 // detecting "main" or "master" from the repository's existing local branches.
-func DefaultConfig(ctx context.Context, repoPath string) Config {
-	master := detectMasterBranch(ctx, repoPath)
+func (cl Client) DefaultConfig(ctx context.Context, repoPath string) Config {
+	master := cl.detectMasterBranch(ctx, repoPath)
 	return Config{
 		Master:           master,
 		Develop:          "develop",
@@ -94,14 +136,14 @@ func DefaultConfig(ctx context.Context, repoPath string) Config {
 // Status reads the repository's local gitflow.* configuration. It returns
 // initialized=true when both gitflow.branch.master and gitflow.branch.develop
 // are configured.
-func Status(ctx context.Context, repoPath string) (Config, bool, error) {
+func (cl Client) Status(ctx context.Context, repoPath string) (Config, bool, error) {
 	if strings.TrimSpace(repoPath) == "" {
 		return Config{}, false, errors.New("repository path is empty")
 	}
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
-	out, exitCode, stderr, err := runGitRaw(ctx, repoPath, "config", "--local", "--get-regexp", `^gitflow\.`)
+	out, exitCode, stderr, err := cl.runGitRaw(ctx, repoPath, "config", "--local", "--get-regexp", `^gitflow\.`)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Config{}, false, ctx.Err()
@@ -146,23 +188,23 @@ func Status(ctx context.Context, repoPath string) (Config, bool, error) {
 // Init writes standard gitflow.* entries into the repository's local Git
 // config and ensures Master and Develop branches exist, creating Develop from
 // Master without modifying the working tree if it does not yet exist.
-func Init(ctx context.Context, repoPath string, cfg Config) error {
+func (cl Client) Init(ctx context.Context, repoPath string, cfg Config) error {
 	if strings.TrimSpace(repoPath) == "" {
 		return errors.New("repository path is empty")
 	}
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
 	if cfg.Master == cfg.Develop {
 		return errors.New("master and develop branches must be distinct")
 	}
-	if !branchExists(ctx, repoPath, cfg.Master) {
+	if !cl.branchExists(ctx, repoPath, cfg.Master) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, cfg.Master)
 	}
-	if !branchExists(ctx, repoPath, cfg.Develop) {
+	if !cl.branchExists(ctx, repoPath, cfg.Develop) {
 		// Create develop without checking it out so uncommitted work is untouched.
-		if _, err := runGit(ctx, repoPath, "branch", cfg.Develop, cfg.Master); err != nil {
+		if _, err := cl.runGit(ctx, repoPath, "branch", cfg.Develop, cfg.Master); err != nil {
 			return err
 		}
 	}
@@ -176,7 +218,7 @@ func Init(ctx context.Context, repoPath string, cfg Config) error {
 		{"gitflow.prefix.versiontag", cfg.VersionTagPrefix},
 	}
 	for _, kv := range entries {
-		if _, err := runGit(ctx, repoPath, "config", "--local", kv[0], kv[1]); err != nil {
+		if _, err := cl.runGit(ctx, repoPath, "config", "--local", kv[0], kv[1]); err != nil {
 			return err
 		}
 	}
@@ -184,24 +226,24 @@ func Init(ctx context.Context, repoPath string, cfg Config) error {
 }
 
 // StartFeature creates and checks out a new feature branch from Develop.
-func StartFeature(ctx context.Context, repoPath string, cfg Config, name string) error {
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
-	return startBranch(ctx, repoPath, cfg.Develop, cfg.FeaturePrefix, name)
+func (cl Client) StartFeature(ctx context.Context, repoPath string, cfg Config, name string) error {
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
+	return cl.startBranch(ctx, repoPath, cfg.Develop, cfg.FeaturePrefix, name)
 }
 
 // StartRelease creates and checks out a new release branch from Develop.
-func StartRelease(ctx context.Context, repoPath string, cfg Config, name string) error {
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
-	return startBranch(ctx, repoPath, cfg.Develop, cfg.ReleasePrefix, name)
+func (cl Client) StartRelease(ctx context.Context, repoPath string, cfg Config, name string) error {
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
+	return cl.startBranch(ctx, repoPath, cfg.Develop, cfg.ReleasePrefix, name)
 }
 
 // StartHotfix creates and checks out a new hotfix branch from Master.
-func StartHotfix(ctx context.Context, repoPath string, cfg Config, name string) error {
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
-	return startBranch(ctx, repoPath, cfg.Master, cfg.HotfixPrefix, name)
+func (cl Client) StartHotfix(ctx context.Context, repoPath string, cfg Config, name string) error {
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
+	return cl.startBranch(ctx, repoPath, cfg.Master, cfg.HotfixPrefix, name)
 }
 
-func startBranch(ctx context.Context, repoPath, baseBranch, prefix, name string) error {
+func (cl Client) startBranch(ctx context.Context, repoPath, baseBranch, prefix, name string) error {
 	if strings.TrimSpace(repoPath) == "" {
 		return errors.New("repository path is empty")
 	}
@@ -212,64 +254,64 @@ func startBranch(ctx context.Context, repoPath, baseBranch, prefix, name string)
 	if err := validateShortName(short); err != nil {
 		return err
 	}
-	if err := requireCleanWorkingTree(ctx, repoPath); err != nil {
+	if err := cl.requireCleanWorkingTree(ctx, repoPath); err != nil {
 		return err
 	}
-	if !branchExists(ctx, repoPath, baseBranch) {
+	if !cl.branchExists(ctx, repoPath, baseBranch) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, baseBranch)
 	}
 	full := prefix + short
-	if branchExists(ctx, repoPath, full) {
+	if cl.branchExists(ctx, repoPath, full) {
 		return fmt.Errorf("%w: %s", ErrBranchExists, full)
 	}
-	_, err := runGit(ctx, repoPath, "checkout", "-b", full, baseBranch)
+	_, err := cl.runGit(ctx, repoPath, "checkout", "-b", full, baseBranch)
 	return err
 }
 
 // FinishFeature integrates a feature branch into Develop (with optional rebase
 // and --no-ff merge) and optionally deletes the feature branch.
-func FinishFeature(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+func (cl Client) FinishFeature(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
 	if strings.TrimSpace(repoPath) == "" {
 		return errors.New("repository path is empty")
 	}
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
 	short := trimBranchPrefix(cfg.FeaturePrefix, name)
 	if err := validateShortName(short); err != nil {
 		return err
 	}
-	if err := requireCleanWorkingTree(ctx, repoPath); err != nil {
+	if err := cl.requireCleanWorkingTree(ctx, repoPath); err != nil {
 		return err
 	}
 
 	branch := cfg.FeaturePrefix + short
-	if !branchExists(ctx, repoPath, branch) {
+	if !cl.branchExists(ctx, repoPath, branch) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, branch)
 	}
-	if !branchExists(ctx, repoPath, cfg.Develop) {
+	if !cl.branchExists(ctx, repoPath, cfg.Develop) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, cfg.Develop)
 	}
 
 	if opts.Rebase {
-		if _, err := runGit(ctx, repoPath, "checkout", branch); err != nil {
+		if _, err := cl.runGit(ctx, repoPath, "checkout", branch); err != nil {
 			return err
 		}
-		if err := runRebase(ctx, repoPath, cfg.Develop); err != nil {
+		if err := cl.runRebase(ctx, repoPath, cfg.Develop); err != nil {
 			return err
 		}
 	}
 
-	if _, err := runGit(ctx, repoPath, "checkout", cfg.Develop); err != nil {
+	if _, err := cl.runGit(ctx, repoPath, "checkout", cfg.Develop); err != nil {
 		return err
 	}
-	if err := runMerge(ctx, repoPath, branch, cfg.Develop, opts.NoFastForward); err != nil {
+	if err := cl.runMerge(ctx, repoPath, branch, cfg.Develop, opts.NoFastForward); err != nil {
 		return err
 	}
 
 	if opts.DeleteBranch {
-		if _, err := runGit(ctx, repoPath, "branch", "-d", branch); err != nil {
+		if _, err := cl.runGit(ctx, repoPath, "branch", "-d", branch); err != nil {
 			return err
 		}
 	}
@@ -278,19 +320,19 @@ func FinishFeature(ctx context.Context, repoPath string, cfg Config, name string
 
 // FinishRelease merges a release branch into Master, tags the release,
 // back-merges into Develop, and optionally deletes the release branch.
-func FinishRelease(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
-	return finishVersionBranch(ctx, repoPath, cfg, cfg.ReleasePrefix, "Release", name, opts)
+func (cl Client) FinishRelease(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
+	return cl.finishVersionBranch(ctx, repoPath, cfg, cfg.ReleasePrefix, "Release", name, opts)
 }
 
 // FinishHotfix merges a hotfix branch into Master, tags the hotfix,
 // back-merges into Develop, and optionally deletes the hotfix branch.
-func FinishHotfix(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
-	cfg = fillConfigDefaults(ctx, repoPath, cfg)
-	return finishVersionBranch(ctx, repoPath, cfg, cfg.HotfixPrefix, "Hotfix", name, opts)
+func (cl Client) FinishHotfix(ctx context.Context, repoPath string, cfg Config, name string, opts FinishOptions) error {
+	cfg = cl.fillConfigDefaults(ctx, repoPath, cfg)
+	return cl.finishVersionBranch(ctx, repoPath, cfg, cfg.HotfixPrefix, "Hotfix", name, opts)
 }
 
-func finishVersionBranch(ctx context.Context, repoPath string, cfg Config, prefix, kind, name string, opts FinishOptions) error {
+func (cl Client) finishVersionBranch(ctx context.Context, repoPath string, cfg Config, prefix, kind, name string, opts FinishOptions) error {
 	if strings.TrimSpace(repoPath) == "" {
 		return errors.New("repository path is empty")
 	}
@@ -301,26 +343,26 @@ func finishVersionBranch(ctx context.Context, repoPath string, cfg Config, prefi
 	if err := validateShortName(short); err != nil {
 		return err
 	}
-	if err := requireCleanWorkingTree(ctx, repoPath); err != nil {
+	if err := cl.requireCleanWorkingTree(ctx, repoPath); err != nil {
 		return err
 	}
 
 	branch := prefix + short
-	if !branchExists(ctx, repoPath, branch) {
+	if !cl.branchExists(ctx, repoPath, branch) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, branch)
 	}
-	if !branchExists(ctx, repoPath, cfg.Master) {
+	if !cl.branchExists(ctx, repoPath, cfg.Master) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, cfg.Master)
 	}
-	if !branchExists(ctx, repoPath, cfg.Develop) {
+	if !cl.branchExists(ctx, repoPath, cfg.Develop) {
 		return fmt.Errorf("%w: %s", ErrBranchNotFound, cfg.Develop)
 	}
 
 	// 1. Merge into Master.
-	if _, err := runGit(ctx, repoPath, "checkout", cfg.Master); err != nil {
+	if _, err := cl.runGit(ctx, repoPath, "checkout", cfg.Master); err != nil {
 		return err
 	}
-	if err := runMerge(ctx, repoPath, branch, cfg.Master, opts.NoFastForward); err != nil {
+	if err := cl.runMerge(ctx, repoPath, branch, cfg.Master, opts.NoFastForward); err != nil {
 		return err
 	}
 
@@ -330,48 +372,48 @@ func finishVersionBranch(ctx context.Context, repoPath string, cfg Config, prefi
 	if tagMsg == "" {
 		tagMsg = fmt.Sprintf("%s %s", kind, tag)
 	}
-	if _, err := runGit(ctx, repoPath, "tag", "-a", tag, "-m", tagMsg); err != nil {
+	if _, err := cl.runGit(ctx, repoPath, "tag", "-a", tag, "-m", tagMsg); err != nil {
 		return err
 	}
 
 	// 3. Back-merge into Develop when BackMergeMaster is requested or when the
 	// version branch contains commits not yet reachable from Develop.
-	if _, err := runGit(ctx, repoPath, "checkout", cfg.Develop); err != nil {
+	if _, err := cl.runGit(ctx, repoPath, "checkout", cfg.Develop); err != nil {
 		return err
 	}
 	if opts.BackMergeMaster {
-		if !isAncestor(ctx, repoPath, cfg.Master, cfg.Develop) {
-			if err := runMerge(ctx, repoPath, cfg.Master, cfg.Develop, opts.NoFastForward); err != nil {
+		if !cl.isAncestor(ctx, repoPath, cfg.Master, cfg.Develop) {
+			if err := cl.runMerge(ctx, repoPath, cfg.Master, cfg.Develop, opts.NoFastForward); err != nil {
 				return err
 			}
 		}
-	} else if !isAncestor(ctx, repoPath, branch, cfg.Develop) {
-		if err := runMerge(ctx, repoPath, branch, cfg.Develop, opts.NoFastForward); err != nil {
+	} else if !cl.isAncestor(ctx, repoPath, branch, cfg.Develop) {
+		if err := cl.runMerge(ctx, repoPath, branch, cfg.Develop, opts.NoFastForward); err != nil {
 			return err
 		}
 	}
 
 	// 4. Optionally delete the finished branch using safe -d.
 	if opts.DeleteBranch {
-		if _, err := runGit(ctx, repoPath, "branch", "-d", branch); err != nil {
+		if _, err := cl.runGit(ctx, repoPath, "branch", "-d", branch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func runMerge(ctx context.Context, repoPath, source, target string, noFF bool) error {
+func (cl Client) runMerge(ctx context.Context, repoPath, source, target string, noFF bool) error {
 	args := []string{"merge"}
 	if noFF {
 		args = append(args, "--no-ff", "-m", fmt.Sprintf("Merge branch '%s' into %s", source, target))
 	}
 	args = append(args, source)
-	out, _, stderr, err := runGitRaw(ctx, repoPath, args...)
+	out, _, stderr, err := cl.runGitRaw(ctx, repoPath, args...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if hasConflicts(ctx, repoPath, out, stderr) {
+		if cl.hasConflicts(ctx, repoPath, out, stderr) {
 			msg := strings.TrimSpace(stderr)
 			if msg == "" {
 				msg = strings.TrimSpace(out)
@@ -386,13 +428,13 @@ func runMerge(ctx context.Context, repoPath, source, target string, noFF bool) e
 	return nil
 }
 
-func runRebase(ctx context.Context, repoPath, onto string) error {
-	out, _, stderr, err := runGitRaw(ctx, repoPath, "rebase", onto)
+func (cl Client) runRebase(ctx context.Context, repoPath, onto string) error {
+	out, _, stderr, err := cl.runGitRaw(ctx, repoPath, "rebase", onto)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if hasConflicts(ctx, repoPath, out, stderr) {
+		if cl.hasConflicts(ctx, repoPath, out, stderr) {
 			msg := strings.TrimSpace(stderr)
 			if msg == "" {
 				msg = strings.TrimSpace(out)
@@ -407,8 +449,8 @@ func runRebase(ctx context.Context, repoPath, onto string) error {
 	return nil
 }
 
-func hasConflicts(ctx context.Context, repoPath, stdout, stderr string) bool {
-	if out, err := runGit(ctx, repoPath, "diff", "--name-only", "--diff-filter=U"); err == nil && strings.TrimSpace(out) != "" {
+func (cl Client) hasConflicts(ctx context.Context, repoPath, stdout, stderr string) bool {
+	if out, err := cl.runGit(ctx, repoPath, "diff", "--name-only", "--diff-filter=U"); err == nil && strings.TrimSpace(out) != "" {
 		return true
 	}
 	return strings.Contains(stdout, "CONFLICT") || strings.Contains(stderr, "CONFLICT")
@@ -416,8 +458,8 @@ func hasConflicts(ctx context.Context, repoPath, stdout, stderr string) bool {
 
 // requireCleanWorkingTree fails with ErrDirtyWorkingTree when tracked files
 // have staged or unstaged changes (matching standard git-flow behavior).
-func requireCleanWorkingTree(ctx context.Context, repoPath string) error {
-	out, err := runGit(ctx, repoPath, "status", "--porcelain=v1", "--untracked-files=no")
+func (cl Client) requireCleanWorkingTree(ctx context.Context, repoPath string) error {
+	out, err := cl.runGit(ctx, repoPath, "status", "--porcelain=v1", "--untracked-files=no")
 	if err != nil {
 		return err
 	}
@@ -427,34 +469,34 @@ func requireCleanWorkingTree(ctx context.Context, repoPath string) error {
 	return nil
 }
 
-func branchExists(ctx context.Context, repoPath, branch string) bool {
-	_, _, _, err := runGitRaw(ctx, repoPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+func (cl Client) branchExists(ctx context.Context, repoPath, branch string) bool {
+	_, _, _, err := cl.runGitRaw(ctx, repoPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	return err == nil
 }
 
-func isAncestor(ctx context.Context, repoPath, ancestor, descendant string) bool {
-	_, _, _, err := runGitRaw(ctx, repoPath, "merge-base", "--is-ancestor", ancestor, descendant)
+func (cl Client) isAncestor(ctx context.Context, repoPath, ancestor, descendant string) bool {
+	_, _, _, err := cl.runGitRaw(ctx, repoPath, "merge-base", "--is-ancestor", ancestor, descendant)
 	return err == nil
 }
 
-func detectMasterBranch(ctx context.Context, repoPath string) string {
+func (cl Client) detectMasterBranch(ctx context.Context, repoPath string) string {
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
-	if branchExists(ctx, repoPath, "main") {
+	if cl.branchExists(ctx, repoPath, "main") {
 		return "main"
 	}
-	if branchExists(ctx, repoPath, "master") {
+	if cl.branchExists(ctx, repoPath, "master") {
 		return "master"
 	}
-	if cur, err := runGit(ctx, repoPath, "symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(cur) != "" {
+	if cur, err := cl.runGit(ctx, repoPath, "symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(cur) != "" {
 		return strings.TrimSpace(cur)
 	}
 	return "main"
 }
 
-func fillConfigDefaults(ctx context.Context, repoPath string, cfg Config) Config {
+func (cl Client) fillConfigDefaults(ctx context.Context, repoPath string, cfg Config) Config {
 	if strings.TrimSpace(cfg.Master) == "" {
-		cfg.Master = detectMasterBranch(ctx, repoPath)
+		cfg.Master = cl.detectMasterBranch(ctx, repoPath)
 	}
 	cfg.Develop = defaultString(cfg.Develop, "develop")
 	cfg.FeaturePrefix = defaultString(cfg.FeaturePrefix, "feature/")
@@ -512,8 +554,8 @@ func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(ctx, defaultTimeout)
 }
 
-func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
-	out, _, stderr, err := runGitRaw(ctx, repoPath, args...)
+func (cl Client) runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
+	out, _, stderr, err := cl.runGitRaw(ctx, repoPath, args...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -526,35 +568,13 @@ func runGit(ctx context.Context, repoPath string, args ...string) (string, error
 	return out, nil
 }
 
-func runGitRaw(ctx context.Context, repoPath string, args ...string) (stdout string, exitCode int, stderr string, err error) {
+func (cl Client) runGitRaw(ctx context.Context, repoPath string, args ...string) (stdout string, exitCode int, stderr string, err error) {
 	fullArgs := append([]string{"-C", repoPath}, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	hideConsole(cmd)
-	cmd.Env = cleanGitEnv(nil)
 	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err = cmd.Run()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		}
+	exitCode, err = host.Or(cl.Host).Run(ctx, host.Command{Name: "git", Args: fullArgs,
+		Env: []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}, Stdout: &outBuf, Stderr: &errBuf})
+	if err == nil && exitCode != 0 {
+		err = &host.ExitError{Code: exitCode}
 	}
 	return outBuf.String(), exitCode, errBuf.String(), err
-}
-
-// cleanGitEnv strips ambient GIT_* variables and sets non-interactive flags.
-func cleanGitEnv(base []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		if k, _, ok := strings.Cut(entry, "="); ok && strings.HasPrefix(strings.ToUpper(k), "GIT_") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 }

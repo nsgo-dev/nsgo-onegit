@@ -54,7 +54,6 @@ func (s *settings) gitView() *gitview.View {
 		Dispatch: s.post,
 		// The title bar follows the view, such as its GitHub page.
 		Invalidate: s.invalidate,
-		Git:        gitview.Git{Env: gitEnv()},
 		Language:   s.language(),
 		// Without a window, as in tests, failures stay unshown.
 		Toaster:   s.toasts,

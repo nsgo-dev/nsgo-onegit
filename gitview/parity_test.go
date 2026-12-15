@@ -182,7 +182,7 @@ func TestDiffViewerControlsAndImageSwipe(t *testing.T) {
 	var saved State
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OnState:  func(s State) { saved = s },
 	})
 	v.SetPath(repo)
@@ -260,7 +260,7 @@ func TestTreeFlatToggleGitignoreStopTrackingAndApplyPatch(t *testing.T) {
 	var saved State
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OnState:  func(s State) { saved = s },
 		OpenPatchFile: func() (string, []byte, error) {
 			return "fix.patch", patchBytes, nil
@@ -347,7 +347,7 @@ func TestCommitBoxSubjectGuideRecentMessagesTemplateAndShortcut(t *testing.T) {
 
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 	})
 	v.SetPath(repo)
 	wait(func() bool {
@@ -421,7 +421,7 @@ func TestRefSortHideFilterAndForkShortcuts(t *testing.T) {
 	var saved State
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OnState:  func(s State) { saved = s },
 	})
 	v.SetPath(repo)

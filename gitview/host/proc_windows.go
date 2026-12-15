@@ -1,4 +1,4 @@
-package gitview
+package host
 
 import (
 	"os/exec"

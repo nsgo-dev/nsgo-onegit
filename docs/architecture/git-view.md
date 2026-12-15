@@ -12,8 +12,19 @@ The view never reaches into its host's state, storage, theme or window layout. E
 - **Writes:** `OnWrite(op, path)` reports every finished Git write, failed or not, so the host can refresh what it shows around the view; `OpWorktree` means the repository's worktrees changed.
 - **Look and language:** colors come from the host's NSGo theme (`ui.ColorsOf`, light or dark), and strings from `Options.Language` (a `zh` tag picks Chinese, anything else English), changeable later with `SetLanguage`.
 - **Optional hooks:** file and URL openers, editors and terminals, `OpenWorktree`, `OpenRepository`, patch pickers, external diff/merge tools, Custom Commands and `Toaster` are optional. A nil hook hides its actions or falls back to NSGo's platform behavior.
-- **Locality:** Git runs through the `git` executable with `Options.Git.Env`, and files are read from the local disk, so the path must be on the host's machine. Hosts should drop inherited `GIT_*` variables, as Onegit does.
 - **Test seams:** the LFS runner and hosting PR client factory are injectable so tests run against temporary repositories without network calls or real CLIs.
+
+## Repository host
+
+`Options.Host` (package `gitview/host`) is the machine holding the repositories, which may differ from the one the embedding app runs on. Every `git`, `git-lfs`, `gh` and `glab` run and every worktree file access of the view and its subpackages goes through it, so an embedding app can show repositories on a server it reaches only over its own protocol. Nil is `host.Local`, this machine.
+
+- **Shape:** every method takes a `context` the view cancels and plain data, so the interface maps onto an RPC; program output streams to writers so a long command can be followed and cancelled mid-run.
+- **Paths:** paths are the host's, in its syntax, even when it runs another OS than the embedding app. The view builds them with `host.Join`, `host.Dir` and their siblings for the reported OS, never `path/filepath`, and hands them unchanged to `OpenWorktree`, `OpenFile`, `RevealFile`, editors and terminals.
+- **Environment:** the host owns the base environment and should leave out inherited `GIT_*` variables, as `host.Local` does unless given `Env`; the view only adds variables such as `GIT_TERMINAL_PROMPT=0` and its interactive rebase editors.
+- **Scripts:** interactive rebase writes its sequence and message editor scripts to a host temporary directory, removed afterwards, and git runs them with `sh`, as Git for Windows does too.
+- **What stays local:** the avatar cache, temporary copies of files from commits and stashes for `OpenFile`, editors and external diff/merge tools, clipboard and URL opening stay on the embedding app's machine behind their optional hooks.
+
+`host.Local` keeps Onegit's behavior: a clean Git environment, programs found on `PATH` or where Homebrew installs them, and no console windows on Windows. The view's tests drive it through a fake Windows host that maps a virtual root onto a temporary repository.
 
 ## Layout and core interactions
 

@@ -40,7 +40,7 @@ func TestViewFileMenus(t *testing.T) {
 	revealed := make(chan string, 8)
 	saved := make(chan savedFile, 8)
 	v, app, wait := startView(t, Options{
-		Git: g,
+		Host: envHost(g),
 		OpenFile: func(path string) error {
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -174,7 +174,7 @@ func TestViewFolderMenus(t *testing.T) {
 	opened := make(chan string, 8)
 	revealed := make(chan string, 8)
 	v, app, wait := startView(t, Options{
-		Git:        g,
+		Host:       envHost(g),
 		OpenFile:   func(path string) error { opened <- path; return nil },
 		RevealFile: func(path string) { revealed <- path },
 	})

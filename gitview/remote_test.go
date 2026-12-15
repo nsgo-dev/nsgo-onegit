@@ -12,7 +12,7 @@ import (
 func TestTrackingFetchPullAndPush(t *testing.T) {
 	t.Parallel()
 	// A rebase commits, so it needs an identity.
-	g := Git{Env: append(os.Environ(), "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")}
+	g := Git{}.withEnv("GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	dir := t.TempDir()
 	origin := filepath.Join(dir, "origin.git")
 	git(t, dir, "init", "-q", "--bare", "-b", "main", origin)

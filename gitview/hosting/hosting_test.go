@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 func TestParseRemoteURL(t *testing.T) {
@@ -858,7 +860,7 @@ func TestWebFallbackClients(t *testing.T) {
 	}
 }
 
-func TestExecRunnerLookPathAndCancel(t *testing.T) {
+func TestHostRunnerLookPathAndCancel(t *testing.T) {
 	dir := t.TempDir()
 	binName := "fakegh"
 	fileName := binName
@@ -874,11 +876,10 @@ func TestExecRunnerLookPathAndCancel(t *testing.T) {
 		t.Fatalf("write fake binary: %v", err)
 	}
 
-	// Found via ExtraDirs even when PATH is empty.
-	runner := ExecRunner{
-		Env:       []string{"PATH="},
-		ExtraDirs: []string{dir},
-		Timeout:   5 * time.Second,
+	// Found via the fallback directories even when PATH is empty.
+	runner := HostRunner{
+		Host:    &host.Local{Env: []string{"PATH="}, FallbackDirs: []string{dir}},
+		Timeout: 5 * time.Second,
 	}
 	found := runner.LookPath(binName)
 	if found == "" {

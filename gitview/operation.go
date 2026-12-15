@@ -3,8 +3,8 @@ package gitview
 import (
 	"errors"
 	"io/fs"
-	"os"
-	"path/filepath"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 // OperationKind is a Git operation that stopped, leaving the repository
@@ -35,19 +35,20 @@ func (g Git) Operation(path string) (Operation, error) {
 	if err != nil {
 		return Operation{}, err
 	}
+	goos := g.os()
 	exists := func(name string) bool {
-		_, err := os.Stat(filepath.Join(dir, name))
+		_, err := g.stat(host.Join(goos, dir, name))
 		return err == nil
 	}
 	dirExists := func(name, marker string) bool {
-		p := filepath.Join(dir, name)
-		if _, err := os.Stat(p); err != nil {
+		p := host.Join(goos, dir, name)
+		if _, err := g.stat(p); err != nil {
 			return false
 		}
 		if marker == "" {
 			return true
 		}
-		_, err := os.Stat(filepath.Join(p, marker))
+		_, err := g.stat(host.Join(goos, p, marker))
 		return err == nil
 	}
 	switch {
@@ -155,14 +156,14 @@ func (g Git) ResolveConflict(top, path string, side ConflictSide) error {
 // WorktreeFile reads path, relative to the worktree at top, from its
 // worktree file.
 func (g Git) WorktreeFile(top, path string) ([]byte, error) {
-	return os.ReadFile(filepath.Join(top, filepath.FromSlash(path)))
+	return g.readFile(g.join(top, path))
 }
 
 // DiscardText writes data as path, relative to the worktree at top, keeping
 // the mode Git records for the file.
 func (g Git) DiscardText(top, path string, data []byte) error {
-	full := filepath.Join(top, filepath.FromSlash(path))
-	if info, err := os.Lstat(full); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	full := g.join(top, path)
+	if info, err := g.lstat(full); err == nil && info.Mode&fs.ModeSymlink != 0 {
 		return errors.New("cannot discard part of a symbolic link")
 	}
 	mode, err := g.fileMode(top, path)
@@ -173,7 +174,7 @@ func (g Git) DiscardText(top, path string, data []byte) error {
 	if mode == "100755" {
 		perm = 0o755
 	}
-	return os.WriteFile(full, data, perm)
+	return g.writeFile(full, data, perm)
 }
 
 // AmendCommit replaces the checked out commit with one holding the staged

@@ -49,9 +49,9 @@ func (v *View) reloadStats() {
 	v.stats.err = ""
 	v.invalidate()
 	worktree := v.path
-	env := v.git.Env
+	h := v.git.host()
 	go func() {
-		res, err := gitstats.Collect(context.Background(), worktree, gitstats.Options{Ref: "--all", Env: env})
+		res, err := gitstats.Collect(context.Background(), worktree, gitstats.Options{Ref: "--all", Host: h})
 		v.dispatch(func() {
 			if gen != v.stats.generation || v.closed {
 				return
@@ -76,9 +76,9 @@ func (v *View) runBenchmark() {
 	v.stats.benchBusy = true
 	v.stats.benchErr = ""
 	v.invalidate()
-	worktree := v.path
+	worktree, h := v.path, v.git.host()
 	go func() {
-		res, err := gitstats.Benchmark(context.Background(), worktree)
+		res, err := gitstats.Benchmark(context.Background(), worktree, gitstats.Options{Host: h})
 		v.dispatch(func() {
 			if gen != v.stats.benchGen || v.closed {
 				return

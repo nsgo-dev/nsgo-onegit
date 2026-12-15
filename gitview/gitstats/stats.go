@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 const (
@@ -35,8 +35,8 @@ type Options struct {
 	ExcludeMerges bool
 	// Timeout bounds the git command when ctx has no deadline (default 60s).
 	Timeout time.Duration
-	// Env overrides the base environment before stripping GIT_* variables.
-	Env []string
+	// Host runs git; nil runs it on the local machine.
+	Host host.Host
 }
 
 // AuthorStat aggregates commit volume for one author.
@@ -97,24 +97,18 @@ func Collect(ctx context.Context, repoPath string, opts Options) (RepoStats, err
 	}
 
 	args := buildLogArgs(repoPath, opts)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	hideConsole(cmd)
-	cmd.Env = cleanGitEnv(opts.Env)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return RepoStats{}, err
-	}
+	// The log streams into the parser rather than buffering whole.
+	pr, pw := io.Pipe()
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return RepoStats{}, err
-	}
-
-	stats, parseErr := ParseLogReader(stdout)
-	waitErr := cmd.Wait()
-	if waitErr != nil {
+	done := make(chan error, 1)
+	go func() {
+		err := host.Run(ctx, opts.Host, host.Command{Name: "git", Args: args, Env: gitEnv, Stdout: pw, Stderr: &stderr})
+		pw.Close()
+		done <- err
+	}()
+	stats, parseErr := ParseLogReader(pr)
+	io.Copy(io.Discard, pr)
+	if waitErr := <-done; waitErr != nil {
 		if ctx.Err() != nil {
 			return RepoStats{}, ctx.Err()
 		}
@@ -266,8 +260,8 @@ func ParseLogReader(r io.Reader) (RepoStats, error) {
 }
 
 // Benchmark measures local Git operation latencies (status, rev-list count,
-// and for-each-ref) for repoPath using a clean Git environment.
-func Benchmark(ctx context.Context, repoPath string) (BenchmarkResult, error) {
+// and for-each-ref) for repoPath on opts.Host. Only Host and Timeout apply.
+func Benchmark(ctx context.Context, repoPath string, opts Options) (BenchmarkResult, error) {
 	if strings.TrimSpace(repoPath) == "" {
 		return BenchmarkResult{}, errors.New("repository path is empty")
 	}
@@ -275,22 +269,26 @@ func Benchmark(ctx context.Context, repoPath string) (BenchmarkResult, error) {
 		ctx = context.Background()
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		timeout := opts.Timeout
+		if timeout <= 0 {
+			timeout = defaultBenchmarkTimeout
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, defaultBenchmarkTimeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
-	env := cleanGitEnv(nil)
+	h := opts.Host
 	var res BenchmarkResult
 
 	start := time.Now()
-	if _, err := runGit(ctx, env, "-C", repoPath, "status", "--porcelain=v1"); err != nil {
+	if _, err := runGit(ctx, h, "-C", repoPath, "status", "--porcelain=v1"); err != nil {
 		return BenchmarkResult{}, err
 	}
 	res.StatusDuration = time.Since(start)
 
 	start = time.Now()
-	revOut, err := runGit(ctx, env, "-C", repoPath, "rev-list", "--count", "--all")
+	revOut, err := runGit(ctx, h, "-C", repoPath, "rev-list", "--count", "--all")
 	if err != nil {
 		return BenchmarkResult{}, err
 	}
@@ -300,7 +298,7 @@ func Benchmark(ctx context.Context, repoPath string) (BenchmarkResult, error) {
 	}
 
 	start = time.Now()
-	refOut, err := runGit(ctx, env, "-C", repoPath, "for-each-ref", "--format=%(refname)")
+	refOut, err := runGit(ctx, h, "-C", repoPath, "for-each-ref", "--format=%(refname)")
 	if err != nil {
 		return BenchmarkResult{}, err
 	}
@@ -315,14 +313,9 @@ func Benchmark(ctx context.Context, repoPath string) (BenchmarkResult, error) {
 	return res, nil
 }
 
-func runGit(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	hideConsole(cmd)
-	cmd.Env = env
+func runGit(ctx context.Context, h host.Host, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := host.Run(ctx, h, host.Command{Name: "git", Args: args, Env: gitEnv, Stdout: &stdout, Stderr: &stderr}); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -334,18 +327,5 @@ func runGit(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// cleanGitEnv strips ambient GIT_* variables from base (or os.Environ when
-// nil) and enables non-interactive, lock-free reads.
-func cleanGitEnv(base []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		if k, _, ok := strings.Cut(entry, "="); ok && strings.HasPrefix(strings.ToUpper(k), "GIT_") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-}
+// gitEnv makes reads non-interactive and lock-free.
+var gitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}

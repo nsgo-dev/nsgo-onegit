@@ -3,10 +3,10 @@ package gitview
 import (
 	"cmp"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -115,7 +115,7 @@ func (v *View) checkedOutBranch() string {
 		return v.tracking.Branch
 	}
 	for _, c := range v.repo.checkouts {
-		if samePath(c.Path, v.path) {
+		if samePath(v.git.os(), c.Path, v.path) {
 			return c.Branch
 		}
 	}
@@ -144,7 +144,7 @@ func (v *View) refMenu(cx *core.Scope, t refTarget, n *refNode) []core.MenuItem 
 		own := branch != "" && t.name == branch
 		// 1. Checkout / Open Worktree / Checkout as Worktree.
 		if other := v.otherCheckout(checkout); other != "" && v.opts.OpenWorktree != nil {
-			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": filepath.Base(other)}), false, func() { v.opts.OpenWorktree(other) })
+			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": v.worktreeName(other)}), false, func() { v.opts.OpenWorktree(other) })
 		} else {
 			if v.canCheckout(checkout) {
 				g.item(v.text("ref_checkout"), !can, func() { v.openRefAction(opCheckout, checkout) })
@@ -198,7 +198,7 @@ func (v *View) refMenu(cx *core.Scope, t refTarget, n *refNode) []core.MenuItem 
 		}
 		// 1. Checkout / Open Worktree / Checkout as Worktree.
 		if other := v.otherCheckout(checkout); other != "" && v.opts.OpenWorktree != nil {
-			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": filepath.Base(other)}), false, func() { v.opts.OpenWorktree(other) })
+			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": v.worktreeName(other)}), false, func() { v.opts.OpenWorktree(other) })
 		} else {
 			if v.canCheckout(checkout) {
 				g.item(label, !can, func() { v.openRefAction(opCheckout, checkout) })
@@ -769,7 +769,7 @@ func (v *View) otherCheckout(t refTarget) string {
 		return ""
 	}
 	for _, c := range v.repo.checkouts {
-		if c.Branch == t.name && !samePath(c.Path, v.path) {
+		if c.Branch == t.name && !samePath(v.git.os(), c.Path, v.path) {
 			return c.Path
 		}
 	}
@@ -832,7 +832,8 @@ func (v *View) suggestedPath(t refTarget, name string) string {
 		}
 		return r
 	}, name)
-	return filepath.Join(filepath.Dir(main), filepath.Base(main)+"-"+name)
+	goos := v.git.os()
+	return host.Join(goos, host.Dir(goos, main), host.Base(goos, main)+"-"+name)
 }
 
 // actionReady reports whether the dialog's write can run as filled in,

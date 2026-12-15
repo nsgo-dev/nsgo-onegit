@@ -101,7 +101,7 @@ func (v *View) openGitFlowInit() {
 	v.invalidate()
 	worktree := v.path
 	go func() {
-		cfg := gitflow.DefaultConfig(context.Background(), worktree)
+		cfg := gitflow.Client{Host: v.git.host()}.DefaultConfig(context.Background(), worktree)
 		v.dispatch(func() {
 			if gen != v.gitFlowInit.generation || !v.gitFlowInit.open || v.closed {
 				return
@@ -126,8 +126,8 @@ func (v *View) gitFlowInitDialogView(cx *core.Scope) core.Node {
 		}
 		cfg := d.cfg
 		d.open = false
-		v.run(opGitFlow, v.text("gitflow_init_failed"), func(_ Git, path string) error {
-			return gitflow.Init(context.Background(), path, cfg)
+		v.run(opGitFlow, v.text("gitflow_init_failed"), func(git Git, path string) error {
+			return gitflow.Client{Host: git.host()}.Init(context.Background(), path, cfg)
 		})
 	}
 	return v.dialogNode(cx, dialogSpec{open: &d.open, width: 460, testID: "gitflow-init-dialog",
@@ -196,21 +196,21 @@ func (v *View) gitFlowDialogView(cx *core.Scope) core.Node {
 			v.saveState()
 		}
 		d.open = false
-		v.run(opGitFlow, v.text("gitflow_action_failed"), func(_ Git, path string) error {
-			ctx := context.Background()
+		v.run(opGitFlow, v.text("gitflow_action_failed"), func(git Git, path string) error {
+			ctx, flow := context.Background(), gitflow.Client{Host: git.host()}
 			switch action {
 			case gfStartFeature:
-				return gitflow.StartFeature(ctx, path, cfg, name)
+				return flow.StartFeature(ctx, path, cfg, name)
 			case gfFinishFeature:
-				return gitflow.FinishFeature(ctx, path, cfg, name, opts)
+				return flow.FinishFeature(ctx, path, cfg, name, opts)
 			case gfStartRelease:
-				return gitflow.StartRelease(ctx, path, cfg, name)
+				return flow.StartRelease(ctx, path, cfg, name)
 			case gfFinishRelease:
-				return gitflow.FinishRelease(ctx, path, cfg, name, opts)
+				return flow.FinishRelease(ctx, path, cfg, name, opts)
 			case gfStartHotfix:
-				return gitflow.StartHotfix(ctx, path, cfg, name)
+				return flow.StartHotfix(ctx, path, cfg, name)
 			case gfFinishHotfix:
-				return gitflow.FinishHotfix(ctx, path, cfg, name, opts)
+				return flow.FinishHotfix(ctx, path, cfg, name, opts)
 			}
 			return nil
 		})

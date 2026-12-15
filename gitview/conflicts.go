@@ -2,8 +2,6 @@ package gitview
 
 import (
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -160,15 +158,15 @@ func (g Git) ConflictStages(top, relPath string) (base, ours, theirs []byte, err
 
 // WriteAndStageConflict writes resolved bytes to top/relPath and stages it.
 func (g Git) WriteAndStageConflict(top, relPath string, data []byte) error {
-	full := filepath.Join(top, filepath.FromSlash(relPath))
+	full := g.join(top, relPath)
 	perm := fs.FileMode(0o644)
-	if info, err := os.Stat(full); err == nil {
-		perm = info.Mode().Perm()
+	if info, err := g.stat(full); err == nil {
+		perm = info.Mode.Perm()
 		if perm == 0 {
 			perm = 0o644
 		}
 	}
-	if err := os.WriteFile(full, data, perm); err != nil {
+	if err := g.writeFile(full, data, perm); err != nil {
 		return err
 	}
 	_, err := g.Run(top, "--literal-pathspecs", "add", "--", relPath)

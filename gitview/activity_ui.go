@@ -2,7 +2,6 @@ package gitview
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -71,7 +70,7 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 						meta += " · " + formatDuration(e.Duration)
 					}
 					title := line(e.Summary, 12.5, ui.Medium, colors.Text)
-					sub := line(filepath.Base(e.RepoPath)+" · "+meta, 11, ui.Regular, colors.Muted)
+					sub := line(v.worktreeName(e.RepoPath)+" · "+meta, 11, ui.Regular, colors.Muted)
 					info := column(1, title, sub)
 					info.Style.FlexGrow, info.Style.FlexShrink, info.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 					rowChildren := []core.Node{glyph, info}

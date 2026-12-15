@@ -43,7 +43,7 @@ func (v *View) prClient(repo hosting.RepoRef) hosting.Client {
 	if v.opts.PRClientFactory != nil {
 		return v.opts.PRClientFactory(repo)
 	}
-	return hosting.NewClient(repo, nil)
+	return hosting.NewClient(repo, hosting.HostRunner{Host: v.git.host()})
 }
 
 // defaultHostingRemote returns the tracked or default remote name and its

@@ -1,7 +1,6 @@
 package gitview
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -74,7 +73,7 @@ func (v *View) submoduleRows(cx *core.Scope, list []Submodule) []core.Node {
 			}
 			tip += "\n" + short
 		}
-		fullPath := filepath.Join(v.path, filepath.FromSlash(sub.Path))
+		fullPath := v.git.join(v.path, sub.Path)
 		openRepo := func() {
 			if v.opts.OpenRepository != nil {
 				v.opts.OpenRepository(fullPath)

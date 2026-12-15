@@ -9,7 +9,7 @@ import (
 
 func TestResetCherryPickAndRevert(t *testing.T) {
 	t.Parallel()
-	g := Git{Env: append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")}
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	repo := t.TempDir()
 	git(t, repo, "init", "-q", "-b", "main")
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0644)
@@ -121,7 +121,7 @@ func TestStashFilesRenameAndDrop(t *testing.T) {
 
 func TestRebaseCheckAndDependentBranches(t *testing.T) {
 	t.Parallel()
-	g := Git{Env: append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")}
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	repo := t.TempDir()
 	git(t, repo, "init", "-q", "-b", "main")
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0644)
@@ -202,7 +202,7 @@ func areaFilesForTest(t *testing.T, g Git, repo string, area Area) []FileChange 
 
 func TestRebaseMovesDependentBranches(t *testing.T) {
 	t.Parallel()
-	g := Git{Env: append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")}
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	repo := t.TempDir()
 	git(t, repo, "init", "-q", "-b", "main")
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0644)

@@ -19,6 +19,7 @@ Onegit is a single Go module, `github.com/nsgo-dev/nsgo-onegit`, at the reposito
 | `apps/onegit/internal/exttools/` | External diff/merge tool catalog, detection, arg templates and temp-file staging |
 | `apps/onegit/assets/`, `apps/onegit/nsgo.yaml` | App icons, metadata and packaging targets (`apps/onegit/dist/`) |
 | `gitview/` | Embeddable Git view: sync toolbar, refs pane, changes, commit graph, conflict resolver, tools and Git CLI |
+| `gitview/host/` | The repository host interface, its local implementation and target-OS path functions |
 | `gitview/gitflow/` | Pure-Go Git Flow engine over the `git` CLI |
 | `gitview/gitlfs/` | Git LFS detection, tracked patterns, file status, locks and sync |
 | `gitview/gitstats/` | Streaming `git log` repository statistics and benchmark runner |

@@ -297,15 +297,4 @@ func TestSyncCommandsErrorsAndCleanEnv(t *testing.T) {
 	if err := errClient.Fetch(context.Background(), "/repo"); err == nil || !strings.Contains(err.Error(), "authentication required") {
 		t.Fatalf("expected stderr in error, got %v", err)
 	}
-
-	// cleanGitEnv strips inherited GIT_* and adds non-interactive flags.
-	env := cleanGitEnv([]string{"PATH=/usr/bin", "GIT_DIR=/bad", "git_work_tree=/bad", "HOME=/home/u"})
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "GIT_DIR=") || strings.HasPrefix(strings.ToLower(entry), "git_work_tree=") {
-			t.Errorf("cleanGitEnv leaked %q", entry)
-		}
-	}
-	if !slices.Contains(env, "GIT_TERMINAL_PROMPT=0") || !slices.Contains(env, "GIT_OPTIONAL_LOCKS=0") {
-		t.Errorf("cleanGitEnv missing non-interactive Git vars: %v", env)
-	}
 }

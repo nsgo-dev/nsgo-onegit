@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -269,7 +268,7 @@ func (v *View) openSync(op string, from RemoteBranch, branch string) {
 	if name == "" {
 		name = path
 	}
-	v.dialog = syncDialog{op: op, open: true, generation: v.dialog.generation + 1, name: filepath.Base(name)}
+	v.dialog = syncDialog{op: op, open: true, generation: v.dialog.generation + 1, name: v.worktreeName(name)}
 	generation, git := v.dialog.generation, v.git
 	v.invalidate()
 	go func() {
@@ -448,7 +447,7 @@ func (v *View) newRefDeletion(group string, n *refNode) (refDeletion, bool) {
 		if i := slices.IndexFunc(v.repo.checkouts, func(c Checkout) bool { return c.Branch == n.path }); i >= 0 {
 			dir := v.repo.checkouts[i].Path
 			branch := v.checkedOutBranch()
-			if i == 0 || (branch != "" && n.path == branch) || samePath(dir, v.path) {
+			if i == 0 || (branch != "" && n.path == branch) || samePath(v.git.os(), dir, v.path) {
 				return d, false
 			}
 			d.worktree = dir
@@ -731,7 +730,7 @@ func (v *View) githubFields(cx *core.Scope, r *Remotes) []core.Node {
 func (v *View) refDeletionDialog(cx *core.Scope) core.Node {
 	d := &v.deletion
 	args := func() map[string]any {
-		return map[string]any{"Name": d.ref, "Remote": d.remote.Remote, "Target": d.remote.Remote + "/" + d.remote.Branch, "Worktree": filepath.Base(d.worktree)}
+		return map[string]any{"Name": d.ref, "Remote": d.remote.Remote, "Target": d.remote.Remote + "/" + d.remote.Branch, "Worktree": v.worktreeName(d.worktree)}
 	}
 	ready := func() bool {
 		return v.canSync() && !(d.worktree != "" && !d.alsoWorktree) && !d.checking && !(d.unmerged && !d.force)

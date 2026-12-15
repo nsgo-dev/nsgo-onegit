@@ -111,7 +111,7 @@ func TestViewStagesChangesAndCommits(t *testing.T) {
 	git(t, repo, "commit", "-q", "-am", "lines")
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n"), 0644)
 	os.WriteFile(filepath.Join(repo, "new.txt"), []byte("n\n"), 0644)
-	v, app, wait := startView(t, Options{Git: identity})
+	v, app, wait := startView(t, Options{Host: envHost(identity)})
 	v.SetPath(repo)
 	p := v.current
 	shown := func() bool { return p.loaded && !p.loading && !p.fileLoading && v.syncingOp() == "" }

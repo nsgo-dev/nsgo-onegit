@@ -118,31 +118,6 @@ func TestParseLogErrors(t *testing.T) {
 	}
 }
 
-func TestCleanGitEnv(t *testing.T) {
-	base := []string{
-		"PATH=/usr/bin",
-		"GIT_DIR=/bad/dir",
-		"git_work_tree=/bad/tree",
-		"HOME=/home/dev",
-	}
-	env := cleanGitEnv(base)
-	hasPrompt, hasLocks := false, false
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "GIT_DIR=") || strings.HasPrefix(strings.ToLower(entry), "git_work_tree=") {
-			t.Errorf("cleanGitEnv leaked %q", entry)
-		}
-		if entry == "GIT_TERMINAL_PROMPT=0" {
-			hasPrompt = true
-		}
-		if entry == "GIT_OPTIONAL_LOCKS=0" {
-			hasLocks = true
-		}
-	}
-	if !hasPrompt || !hasLocks {
-		t.Errorf("cleanGitEnv missing required non-interactive flags: %v", env)
-	}
-}
-
 func initTestRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -156,8 +131,7 @@ func initTestRepo(t *testing.T) string {
 func runTestGit(t *testing.T, dir string, extraEnv []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	hideConsole(cmd)
-	cmd.Env = append(cleanGitEnv(nil), extraEnv...)
+	cmd.Env = append(testGitEnv(), extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
@@ -194,7 +168,7 @@ func TestCollectAndBenchmarkEmptyRepo(t *testing.T) {
 		t.Fatalf("expected zero stats on empty repo, got %+v", stats)
 	}
 
-	bench, err := Benchmark(context.Background(), repo)
+	bench, err := Benchmark(context.Background(), repo, Options{})
 	if err != nil {
 		t.Fatalf("Benchmark on empty repo error: %v", err)
 	}
@@ -272,7 +246,7 @@ func TestCollectAndBenchmarkRealRepo(t *testing.T) {
 	}
 
 	// Benchmark measures all 3 commands and counts commits/refs accurately.
-	bench, err := Benchmark(context.Background(), repo)
+	bench, err := Benchmark(context.Background(), repo, Options{})
 	if err != nil {
 		t.Fatalf("Benchmark error: %v", err)
 	}
@@ -285,4 +259,15 @@ func TestCollectAndBenchmarkRealRepo(t *testing.T) {
 	if bench.TotalDuration != bench.StatusDuration+bench.RevListDuration+bench.ForEachRefDuration {
 		t.Errorf("Benchmark TotalDuration mismatch: %+v", bench)
 	}
+}
+
+// testGitEnv is the process environment without GIT_* variables.
+func testGitEnv() []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
+			env = append(env, entry)
+		}
+	}
+	return env
 }

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 // Timeouts bound local reads, full history reads and commands that may reach
@@ -41,10 +41,12 @@ var ErrNotMerged = errors.New("the branch has commits its upstream, or the check
 // lacks.
 var ErrNotFastForward = errors.New("the branch has diverged and cannot fast-forward")
 
-// Git runs the git executable with Env, or the process environment when Env
-// is nil. When Env sets PATH, git is looked up there.
+// Git runs git on Host, or on the local machine when Host is nil, where
+// the paths it takes and returns are.
 type Git struct {
-	Env       []string
+	Host host.Host
+	// env is added to every command's environment.
+	env       []string
 	ctx       context.Context
 	onCommand func(args []string, stdout, stderr string, err error)
 }
@@ -55,6 +57,82 @@ func (g Git) withActivity(ctx context.Context, onCommand func(args []string, std
 	g.ctx = ctx
 	g.onCommand = onCommand
 	return g
+}
+
+// localHost runs a Git without a Host; tests keep the process's GIT_*
+// configuration in it.
+var localHost host.Host = &host.Local{}
+
+// host returns where g runs.
+func (g Git) host() host.Host {
+	if g.Host == nil {
+		return localHost
+	}
+	return g.Host
+}
+
+// context returns the context g's commands and file accesses inherit.
+func (g Git) context() context.Context {
+	if g.ctx == nil {
+		return context.Background()
+	}
+	return g.ctx
+}
+
+// os returns the host's operating system, which decides its path syntax.
+func (g Git) os() string { return g.host().OS() }
+
+// join joins a host path with a slash-separated path relative to it.
+func (g Git) join(dir, rel string) string {
+	goos := g.os()
+	return host.Join(goos, dir, host.FromSlash(goos, rel))
+}
+
+// file runs fn on the host's files with a timeout.
+func file[T any](g Git, fn func(ctx context.Context, h host.Host) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(g.context(), readTimeout)
+	defer cancel()
+	return fn(ctx, g.host())
+}
+
+func (g Git) readFile(name string) ([]byte, error) {
+	return file(g, func(ctx context.Context, h host.Host) ([]byte, error) { return h.ReadFile(ctx, name) })
+}
+
+func (g Git) writeFile(name string, data []byte, perm fs.FileMode) error {
+	_, err := file(g, func(ctx context.Context, h host.Host) (struct{}, error) {
+		return struct{}{}, h.WriteFile(ctx, name, data, perm)
+	})
+	return err
+}
+
+func (g Git) mkdirAll(name string) error {
+	_, err := file(g, func(ctx context.Context, h host.Host) (struct{}, error) {
+		return struct{}{}, h.MkdirAll(ctx, name, 0o755)
+	})
+	return err
+}
+
+func (g Git) stat(name string) (host.FileInfo, error) {
+	return file(g, func(ctx context.Context, h host.Host) (host.FileInfo, error) { return h.Stat(ctx, name) })
+}
+
+func (g Git) lstat(name string) (host.FileInfo, error) {
+	return file(g, func(ctx context.Context, h host.Host) (host.FileInfo, error) { return h.Lstat(ctx, name) })
+}
+
+// removeAll removes name from the host, even after g's context ends.
+func (g Git) removeAll(name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(g.context()), readTimeout)
+	defer cancel()
+	g.host().RemoveAll(ctx, name)
+}
+
+// exists reports whether name is on the host, without following a symbolic
+// link.
+func (g Git) exists(name string) bool {
+	_, err := g.lstat(name)
+	return err == nil
 }
 
 // Run runs git in dir and returns its trimmed standard output, or its
@@ -75,62 +153,30 @@ func (g Git) output(timeout time.Duration, dir string, args ...string) ([]byte, 
 
 // outputWith runs git with input as its standard input, unless it is nil.
 func (g Git) outputWith(timeout time.Duration, dir string, input []byte, args ...string) ([]byte, error) {
-	parent := g.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	return g.program(timeout, "git", dir, input, nil, args...)
+}
+
+// program runs name with env added to g's environment.
+func (g Git) program(timeout time.Duration, name, dir string, input []byte, env []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(g.context(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	hideConsole(cmd)
-	cmd.Dir = dir
-	if input != nil {
-		cmd.Stdin = bytes.NewReader(input)
-	}
-	if g.Env != nil {
-		cmd.Env = g.Env
-		if path := lookGit(g.Env); path != "" {
-			cmd.Path = path
-		}
-	}
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if g.onCommand != nil {
-			g.onCommand(args, stdout.String(), stderr.String(), err)
-		}
+	err := host.Run(ctx, g.host(), host.Command{Name: name, Args: args, Dir: dir,
+		Env: append(slices.Clone(g.env), env...), Stdin: input, Stdout: &stdout, Stderr: &stderr})
+	if g.onCommand != nil && name == "git" {
+		g.onCommand(args, stdout.String(), stderr.String(), err)
+	}
+	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, errors.New(msg)
 		}
 		return nil, err
 	}
-	if g.onCommand != nil {
-		g.onCommand(args, stdout.String(), stderr.String(), nil)
-	}
 	return stdout.Bytes(), nil
 }
 
-func lookGit(env []string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if k, v, ok := strings.Cut(env[i], "="); ok && k == "PATH" {
-			for _, dir := range filepath.SplitList(v) {
-				p := filepath.Join(dir, "git")
-				if info, err := os.Stat(p); err == nil && !info.IsDir() {
-					return p
-				}
-			}
-			return ""
-		}
-	}
-	return ""
-}
-
 func (g Git) withEnv(values ...string) Git {
-	env := g.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	g.Env = append(append([]string(nil), env...), values...)
+	g.env = append(slices.Clone(g.env), values...)
 	return g
 }
 
@@ -434,7 +480,7 @@ func (g Git) Checkouts(path string) ([]Checkout, error) {
 	}
 	var list []Checkout
 	var cur Checkout
-	skip := false
+	skip, goos := false, g.os()
 	flush := func() {
 		if cur.Path != "" && !skip {
 			list = append(list, cur)
@@ -446,7 +492,7 @@ func (g Git) Checkouts(path string) ([]Checkout, error) {
 		case "":
 			flush()
 		case "worktree":
-			cur.Path = filepath.Clean(filepath.FromSlash(value))
+			cur.Path = host.Clean(goos, host.FromSlash(goos, value))
 		case "HEAD":
 			cur.Head = value
 		case "branch":
@@ -608,7 +654,7 @@ func (g Git) untracked(top string) ([]FileChange, error) {
 	for name := range strings.SplitSeq(out, "\x00") {
 		if name != "" {
 			files = append(files, FileChange{Path: name, OldPath: name, Status: 'A',
-				Added: g.textLines(filepath.Join(top, filepath.FromSlash(name)))})
+				Added: g.textLines(g.join(top, name))})
 		}
 	}
 	return files, nil
@@ -708,10 +754,10 @@ func (g Git) countLines(top string, files []FileChange, diff []string) error {
 // textLines counts the lines of a regular file as Git's numstat would, or
 // returns 0 for unreadable files and those Git treats as binary.
 func (g Git) textLines(path string) int {
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	if info, err := g.lstat(path); err != nil || !info.Mode.IsRegular() {
 		return 0
 	}
-	data, err := os.ReadFile(path)
+	data, err := g.readFile(path)
 	if err != nil || isBinary(data) {
 		return 0
 	}
@@ -758,16 +804,16 @@ func (g Git) FileVersions(changes Changes, f FileChange) (before, after []byte, 
 		after, err = g.FileAt(changes.Top, changes.To, f.Path)
 		return before, after, err
 	}
-	name := filepath.Join(changes.Top, filepath.FromSlash(f.Path))
-	info, err := os.Lstat(name)
+	name := g.join(changes.Top, f.Path)
+	info, err := g.lstat(name)
 	if err != nil {
 		return nil, nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(name)
-		return before, []byte(filepath.ToSlash(target)), err
+	if info.Mode&fs.ModeSymlink != 0 {
+		target, err := file(g, func(ctx context.Context, h host.Host) (string, error) { return h.Readlink(ctx, name) })
+		return before, []byte(host.ToSlash(g.os(), target)), err
 	}
-	after, err = os.ReadFile(name)
+	after, err = g.readFile(name)
 	return before, after, err
 }
 
@@ -904,7 +950,7 @@ func (g Git) fileMode(top, path string) (string, error) {
 			return mode, nil
 		}
 	}
-	if info, err := os.Stat(filepath.Join(top, filepath.FromSlash(path))); err == nil && info.Mode()&0o111 != 0 {
+	if info, err := g.stat(g.join(top, path)); err == nil && info.Mode&0o111 != 0 {
 		return "100755", nil
 	}
 	return "100644", nil
@@ -981,7 +1027,7 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 		if name == "" {
 			continue
 		}
-		if info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(name))); err == nil && !info.IsDir() {
+		if info, err := g.lstat(g.join(top, name)); err == nil && !info.IsDir() {
 			files.Files = append(files.Files, FileChange{Path: name, OldPath: name, Status: 'A'})
 		}
 	}
@@ -1040,7 +1086,7 @@ func (g Git) GitDir(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(dir), nil
+	return host.Clean(g.os(), dir), nil
 }
 
 // Fetch updates the remote branches and tags of every remote of the
@@ -1216,31 +1262,14 @@ func (g Git) PushBranch(path string, o PushOptions) error {
 	return g.network(path, append(args, o.Remote, "refs/heads/"+o.Branch+":refs/heads/"+o.To)...)
 }
 
-// ghDirs are where Homebrew installs gh, looked in after PATH.
-var ghDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
-
-// GitHubCLI returns the path of the GitHub CLI, gh, on the PATH of Env or
-// the process environment, else where Homebrew installs it, as apps opened
-// from the Finder get a PATH without it. It is empty when none is found.
+// GitHubCLI returns the path of the GitHub CLI, gh, on the host, or empty
+// when it has none.
 func (g Git) GitHubCLI() string {
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	if g.Env != nil {
-		dirs = nil
-		for _, entry := range g.Env {
-			if k, v, ok := strings.Cut(entry, "="); ok && k == "PATH" {
-				dirs = filepath.SplitList(v)
-			}
-		}
+	p, err := g.host().LookPath(g.context(), "gh")
+	if err != nil {
+		return ""
 	}
-	for _, dir := range append(dirs, ghDirs...) {
-		if dir == "" {
-			continue
-		}
-		if p, err := exec.LookPath(filepath.Join(dir, "gh")); err == nil {
-			return p
-		}
-	}
-	return ""
+	return p
 }
 
 // CreateGitHubRepository creates a GitHub repository with the GitHub CLI
@@ -1253,26 +1282,11 @@ func (g Git) CreateGitHubRepository(path, name string, private bool) error {
 	}
 	args := []string{"repo", "create", name, visibility, "--source", path, "--remote", "origin"}
 	quiet := []string{"GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1"}
-	ctx, cancel := context.WithTimeout(context.Background(), networkTimeout)
-	defer cancel()
 	gh := g.GitHubCLI()
 	if gh == "" {
 		return ErrNoGitHubCLI
 	}
-	cmd := exec.CommandContext(ctx, gh, args...)
-	hideConsole(cmd)
-	cmd.Dir = path
-	env := g.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	cmd.Env = append(slices.Clone(env), quiet...)
-	var out bytes.Buffer
-	cmd.Stderr = &out
-	err := cmd.Run()
-	if msg := strings.TrimSpace(out.String()); err != nil && msg != "" {
-		return errors.New(msg)
-	}
+	_, err := g.program(networkTimeout, gh, path, nil, quiet, args...)
 	return err
 }
 
@@ -1924,9 +1938,9 @@ func (g Git) AddToGitignore(top string, patterns ...string) error {
 	if len(clean) == 0 {
 		return nil
 	}
-	file := filepath.Join(top, ".gitignore")
-	existing, err := os.ReadFile(file)
-	if err != nil && !os.IsNotExist(err) {
+	file := g.join(top, ".gitignore")
+	existing, err := g.readFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	have := map[string]bool{}
@@ -1951,7 +1965,7 @@ func (g Git) AddToGitignore(top string, patterns ...string) error {
 		b.WriteString(p)
 		b.WriteByte('\n')
 	}
-	return os.WriteFile(file, []byte(b.String()), 0o644)
+	return g.writeFile(file, []byte(b.String()), 0o644)
 }
 
 // CheckPatch tests whether patch applies cleanly to top without modifying
@@ -1988,14 +2002,14 @@ func (g Git) CommitTemplate(path string) (string, error) {
 	if err != nil || tmpl == "" {
 		return "", nil
 	}
-	if !filepath.IsAbs(tmpl) {
+	if goos := g.os(); !host.IsAbs(goos, tmpl) {
 		if top, err := g.Top(path); err == nil && top != "" {
-			tmpl = filepath.Join(top, tmpl)
+			tmpl = host.Join(goos, top, tmpl)
 		} else {
-			tmpl = filepath.Join(path, tmpl)
+			tmpl = host.Join(goos, path, tmpl)
 		}
 	}
-	data, err := os.ReadFile(tmpl)
+	data, err := g.readFile(tmpl)
 	if err != nil {
 		return "", err
 	}
@@ -2098,11 +2112,11 @@ func (g Git) ApplyStashFile(path, hash string, f FileChange) error {
 	if err != nil {
 		return err
 	}
-	full := filepath.Join(top, filepath.FromSlash(f.Path))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	full := g.join(top, f.Path)
+	if err := g.mkdirAll(host.Dir(g.os(), full)); err != nil {
 		return err
 	}
-	return os.WriteFile(full, data, 0o644)
+	return g.writeFile(full, data, 0o644)
 }
 
 // WorktreeDiff returns a unified diff patch for unstaged or staged changes,
