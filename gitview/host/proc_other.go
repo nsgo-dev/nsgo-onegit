@@ -1,6 +1,6 @@
 //go:build !windows
 
-package gitstats
+package host
 
 import "os/exec"
 

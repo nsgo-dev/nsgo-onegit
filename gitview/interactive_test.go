@@ -90,7 +90,7 @@ func TestInteractiveRebaseUIReactivityQuickBarMoveAndReset(t *testing.T) {
 	git(t, repo, "add", "b.txt")
 	git(t, repo, "commit", "-q", "-m", "third")
 
-	v, app, wait := startView(t, Options{Language: "en", Git: identity})
+	v, app, wait := startView(t, Options{Language: "en", Host: envHost(identity)})
 	v.SetPath(repo)
 	wait(func() bool { return !v.Loading() && len(v.repo.commits) == 3 && v.tracking.Branch == "main" })
 

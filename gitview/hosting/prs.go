@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 var (
@@ -119,54 +117,31 @@ type Runner interface {
 // defaultCLITimeout is applied to CLI calls when the caller's context has no deadline.
 const defaultCLITimeout = 30 * time.Second
 
-// defaultFallbackDirs are where Homebrew installs CLIs on macOS, searched after
-// PATH because Finder-launched apps inherit a minimal PATH without them.
-var defaultFallbackDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
-
-// ExecRunner runs hosting CLIs using os/exec with hidden Windows console windows.
-type ExecRunner struct {
-	// Env overrides the environment passed to child processes when non-nil.
-	Env []string
-	// ExtraDirs overrides the fallback binary directories searched after PATH.
-	// When nil, defaultFallbackDirs (Homebrew paths) are used.
-	ExtraDirs []string
+// HostRunner runs hosting CLIs on Host, or on the local machine when Host
+// is nil, without interactive prompts.
+type HostRunner struct {
+	Host host.Host
 	// Timeout is used when ctx has no deadline; defaults to defaultCLITimeout.
 	Timeout time.Duration
 }
 
-// LookPath returns the path of executable name on PATH (from Env or the process
-// environment) or in ExtraDirs (defaulting to Homebrew paths), or empty if absent.
-func (r ExecRunner) LookPath(name string) string {
+// LookPath returns the path of the host's executable name, or empty if
+// absent.
+func (r HostRunner) LookPath(name string) string {
 	if name == "" {
 		return ""
 	}
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	if r.Env != nil {
-		dirs = nil
-		for _, entry := range r.Env {
-			if k, v, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, "PATH") {
-				dirs = filepath.SplitList(v)
-			}
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultCLITimeout)
+	defer cancel()
+	p, err := host.Or(r.Host).LookPath(ctx, name)
+	if err != nil {
+		return ""
 	}
-	extra := r.ExtraDirs
-	if extra == nil {
-		extra = defaultFallbackDirs
-	}
-	for _, dir := range append(dirs, extra...) {
-		if dir == "" {
-			continue
-		}
-		if p, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
-			return p
-		}
-	}
-	return ""
+	return p
 }
 
-// Run executes bin with args in dir, hiding Windows console windows and
-// disabling interactive CLI prompts.
-func (r ExecRunner) Run(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
+// Run executes bin with args in dir, disabling interactive CLI prompts.
+func (r HostRunner) Run(ctx context.Context, dir, bin string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -180,28 +155,13 @@ func (r ExecRunner) Run(ctx context.Context, dir, bin string, args ...string) ([
 		defer cancel()
 	}
 
-	cmd := exec.CommandContext(ctx, bin, args...)
-	hideConsole(cmd)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-
-	env := r.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	cmd.Env = append(slices.Clone(env),
+	var stdout, stderr bytes.Buffer
+	err := host.Run(ctx, r.Host, host.Command{Name: bin, Args: args, Dir: dir, Env: []string{
 		"GH_PROMPT_DISABLED=1",
 		"GLAB_NO_PROMPT=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"NO_COLOR=1",
-	)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
+	}, Stdout: &stdout, Stderr: &stderr})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -215,10 +175,10 @@ func (r ExecRunner) Run(ctx context.Context, dir, bin string, args ...string) ([
 }
 
 // NewClient constructs a hosting Client for repo using runner. When runner is
-// nil, a default ExecRunner is used.
+// nil, a HostRunner runs the CLIs on the local machine.
 func NewClient(repo RepoRef, runner Runner) Client {
 	if runner == nil {
-		runner = ExecRunner{}
+		runner = HostRunner{}
 	}
 	switch repo.Provider {
 	case ProviderGitHub:

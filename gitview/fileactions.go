@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -60,7 +62,8 @@ func (v *View) fileOpenActions(g *menuGroups, p *filePane, files []FileChange, d
 			if dir == "" {
 				v.openFileInEditor(p, files[0])
 			} else {
-				go v.opts.OpenInEditor(v.worktreePath(p.changes.Top, dir))
+				git, top := v.git, p.changes.Top
+				go func() { v.opts.OpenInEditor(git.worktreePath(top, dir)) }()
 			}
 		})
 	}
@@ -69,7 +72,8 @@ func (v *View) fileOpenActions(g *menuGroups, p *filePane, files []FileChange, d
 	}
 	if dir != "" && v.opts.OpenInTerminal != nil {
 		g.item(v.text("open_in_terminal"), false, func() {
-			go v.opts.OpenInTerminal(v.worktreePath(p.changes.Top, dir))
+			git, top := v.git, p.changes.Top
+			go func() { v.opts.OpenInTerminal(git.worktreePath(top, dir)) }()
 		})
 	}
 }
@@ -101,7 +105,7 @@ func (v *View) flatCopyFileActions(cx *core.Scope, g *menuGroups, p *filePane, f
 	if dir != "" {
 		cleanDir := strings.TrimSuffix(dir, "/")
 		g.item(v.text("copy_relative_path"), false, func() { cx.SetClipboard(cleanDir) })
-		g.item(v.text("copy_full_path"), false, func() { cx.SetClipboard(filepath.Join(top, filepath.FromSlash(cleanDir))) })
+		g.item(v.text("copy_full_path"), false, func() { cx.SetClipboard(v.git.join(top, cleanDir)) })
 		return
 	}
 	if len(files) == 0 {
@@ -118,7 +122,7 @@ func (v *View) flatCopyFileActions(cx *core.Scope, g *menuGroups, p *filePane, f
 	g.item(v.textf("copy_full_paths", args), false, func() {
 		out := make([]string, len(files))
 		for i, f := range files {
-			out[i] = filepath.Join(top, filepath.FromSlash(f.Path))
+			out[i] = v.git.join(top, f.Path)
 		}
 		cx.SetClipboard(strings.Join(out, "\n"))
 	})
@@ -291,16 +295,16 @@ func (v *View) openFileInEditor(p *filePane, f FileChange) {
 	if v.opts.OpenInEditor == nil {
 		return
 	}
-	title, changes, current := v.text("open_file_failed"), p.changes, p == v.current
+	title, changes, current, git := v.text("open_file_failed"), p.changes, p == v.current, v.git
 	go func() {
 		if current {
-			full := filepath.Join(changes.Top, filepath.FromSlash(f.Path))
-			if _, err := os.Lstat(full); err == nil {
+			full := git.join(changes.Top, f.Path)
+			if git.exists(full) {
 				v.opts.OpenInEditor(full)
 				return
 			}
 		}
-		before, after, err := v.git.FileVersions(changes, f)
+		before, after, err := git.FileVersions(changes, f)
 		if err == nil {
 			data := after
 			if f.Status == 'D' || data == nil {
@@ -432,18 +436,18 @@ func (v *View) openFile(p *filePane, f FileChange) {
 	if v.opts.OpenFile == nil {
 		return
 	}
-	title, changes, current := v.text("open_file_failed"), p.changes, p == v.current
+	title, changes, current, git := v.text("open_file_failed"), p.changes, p == v.current, v.git
 	go func() {
 		if current {
-			full := filepath.Join(changes.Top, filepath.FromSlash(f.Path))
-			if _, err := os.Lstat(full); err == nil {
-				if err = v.opts.OpenFile(full); err != nil {
+			full := git.join(changes.Top, f.Path)
+			if git.exists(full) {
+				if err := v.opts.OpenFile(full); err != nil {
 					v.showFileActionError(title, err)
 				}
 				return
 			}
 		}
-		before, after, err := v.git.FileVersions(changes, f)
+		before, after, err := git.FileVersions(changes, f)
 		if err == nil {
 			data := after
 			if f.Status == 'D' || data == nil {
@@ -470,7 +474,7 @@ func (v *View) writeTempFile(name string, data []byte) (string, error) {
 	v.tempMu.Lock()
 	v.tempDirs = append(v.tempDirs, dir)
 	v.tempMu.Unlock()
-	path := filepath.Join(dir, filepath.Base(filepath.FromSlash(name)))
+	path := filepath.Join(dir, pathpkg.Base(name))
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
 	}
@@ -495,9 +499,9 @@ func (v *View) openFolder(p *filePane, dir string) {
 	if v.opts.OpenFile == nil {
 		return
 	}
-	title, top := v.text("open_folder_failed"), p.changes.Top
+	title, top, git := v.text("open_folder_failed"), p.changes.Top, v.git
 	go func() {
-		if err := v.opts.OpenFile(v.worktreePath(top, dir)); err != nil {
+		if err := v.opts.OpenFile(git.worktreePath(top, dir)); err != nil {
 			v.showFileActionError(title, err)
 		}
 	}()
@@ -510,19 +514,21 @@ func (v *View) revealPath(top, rel string) {
 	if v.opts.RevealFile == nil {
 		return
 	}
-	go func() { v.opts.RevealFile(v.worktreePath(top, rel)) }()
+	git := v.git
+	go func() { v.opts.RevealFile(git.worktreePath(top, rel)) }()
 }
 
 // worktreePath returns rel, a path relative to the worktree at top, as a
 // path in the worktree: its own when it is there, else its nearest
 // directory's, else the top.
-func (v *View) worktreePath(top, rel string) string {
-	full := filepath.Join(top, filepath.FromSlash(rel))
-	if _, err := os.Lstat(full); err == nil {
+func (g Git) worktreePath(top, rel string) string {
+	full := g.join(top, rel)
+	if g.exists(full) {
 		return full
 	}
-	for dir := filepath.Dir(full); dir != top && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if _, err := os.Lstat(dir); err == nil {
+	goos := g.os()
+	for dir := host.Dir(goos, full); dir != top && dir != host.Dir(goos, dir); dir = host.Dir(goos, dir) {
+		if g.exists(dir) {
 			return dir
 		}
 	}
@@ -531,10 +537,10 @@ func (v *View) worktreePath(top, rel string) string {
 
 // saveFileChange asks where to save f's version and writes it there.
 func (v *View) saveFileChange(p *filePane, f FileChange) {
-	title, name, changes := v.text("save_file_title"), filepath.Base(f.Path), p.changes
+	title, name, changes, git := v.text("save_file_title"), pathpkg.Base(f.Path), p.changes, v.git
 	failed := v.text("save_file_failed")
 	go func() {
-		before, after, err := v.git.FileVersions(changes, f)
+		before, after, err := git.FileVersions(changes, f)
 		if err == nil {
 			data := after
 			if f.Status == 'D' || data == nil {

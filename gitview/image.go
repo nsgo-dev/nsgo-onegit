@@ -7,7 +7,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"path/filepath"
+	pathpkg "path"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -47,7 +47,7 @@ type previewImage struct {
 
 // isImagePath reports a file the changes window previews as an image.
 func isImagePath(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
+	switch strings.ToLower(pathpkg.Ext(path)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
 		return true
 	}
@@ -86,7 +86,7 @@ func imagePreviewFor(f FileChange, before, after []byte) (*imagePreview, error) 
 }
 
 func decodePreviewImage(path string, data []byte) (previewImage, error) {
-	if strings.EqualFold(filepath.Ext(path), ".svg") {
+	if strings.EqualFold(pathpkg.Ext(path), ".svg") {
 		svg, err := core.ParseSVG(data)
 		if err != nil {
 			return previewImage{}, err

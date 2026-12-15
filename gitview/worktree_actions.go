@@ -1,10 +1,10 @@
 package gitview
 
 import (
+	"errors"
 	"io"
-	"os"
+	"io/fs"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -74,7 +74,7 @@ func (v *View) ignoreItems(g *menuGroups, files []FileChange, dir string) {
 				OnSelect: func() { v.addToGitignore(base) },
 			})
 		}
-		if ext := filepath.Ext(f.Path); ext != "" {
+		if ext := path.Ext(f.Path); ext != "" {
 			pat := "*" + ext
 			items = append(items, core.MenuItem{
 				Label:    v.textf("ignore_extension", map[string]any{"Pattern": pat}),
@@ -135,11 +135,11 @@ func (v *View) editGitignore() {
 	if top == "" {
 		return
 	}
-	file := filepath.Join(top, ".gitignore")
+	file := v.git.join(top, ".gitignore")
 	title := v.text("open_file_failed")
 	go func() {
-		if _, err := os.Lstat(file); os.IsNotExist(err) {
-			if err := os.WriteFile(file, nil, 0o644); err != nil {
+		if _, err := v.git.lstat(file); errors.Is(err, fs.ErrNotExist) {
+			if err := v.git.writeFile(file, nil, 0o644); err != nil {
 				v.showFileActionError(title, err)
 				return
 			}

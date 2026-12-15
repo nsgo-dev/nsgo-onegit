@@ -1,11 +1,12 @@
 package gitview
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 // rebaseRoot is the sentinel base meaning `git rebase -i --root`, including
@@ -109,45 +110,49 @@ func (g Git) InteractiveRebase(path, base string, commits []RebaseCommit, autost
 			}
 		}
 	}
-	dir, err := os.MkdirTemp("", "onegit-rebase-*")
+	// The editor scripts run on the host, where git runs them with sh, as
+	// Git for Windows does too.
+	dir, err := file(g, func(ctx context.Context, h host.Host) (string, error) { return h.MkdirTemp(ctx, "onegit-rebase-*") })
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	todoPath := filepath.Join(dir, "todo")
-	if err := os.WriteFile(todoPath, []byte(todo.String()), 0o600); err != nil {
+	defer g.removeAll(dir)
+	goos := g.os()
+	shPath := func(name string) string { return shellQuote(host.ToSlash(goos, name)) }
+	todoPath := host.Join(goos, dir, "todo")
+	if err := g.writeFile(todoPath, []byte(todo.String()), 0o600); err != nil {
 		return err
 	}
-	sequence := filepath.Join(dir, "sequence.sh")
-	sequenceBody := "#!/bin/sh\ncat " + shellQuote(filepath.ToSlash(todoPath)) + " > \"$1\"\n"
-	if err := os.WriteFile(sequence, []byte(sequenceBody), 0o700); err != nil {
+	sequence := host.Join(goos, dir, "sequence.sh")
+	sequenceBody := "#!/bin/sh\ncat " + shPath(todoPath) + " > \"$1\"\n"
+	if err := g.writeFile(sequence, []byte(sequenceBody), 0o700); err != nil {
 		return err
 	}
-	stepFile := filepath.Join(dir, "step")
-	editor := filepath.Join(dir, "editor.sh")
+	stepFile := host.Join(goos, dir, "step")
+	editor := host.Join(goos, dir, "editor.sh")
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
-	script.WriteString("n=$(cat " + shellQuote(filepath.ToSlash(stepFile)) + " 2>/dev/null || echo 0)\n")
+	script.WriteString("n=$(cat " + shPath(stepFile) + " 2>/dev/null || echo 0)\n")
 	script.WriteString("n=$((n + 1))\n")
-	script.WriteString("echo \"$n\" > " + shellQuote(filepath.ToSlash(stepFile)) + "\n")
+	script.WriteString("echo \"$n\" > " + shPath(stepFile) + "\n")
 	script.WriteString("case \"$n\" in\n")
 	for idx, msg := range editorMsgs {
 		if msg == "" {
 			continue
 		}
-		msgFile := filepath.Join(dir, fmt.Sprintf("msg-%d.txt", idx+1))
-		if err := os.WriteFile(msgFile, []byte(msg+"\n"), 0o600); err != nil {
+		msgFile := host.Join(goos, dir, fmt.Sprintf("msg-%d.txt", idx+1))
+		if err := g.writeFile(msgFile, []byte(msg+"\n"), 0o600); err != nil {
 			return err
 		}
-		script.WriteString(fmt.Sprintf("%d)\ncat %s > \"$1\"\n;;\n", idx+1, shellQuote(filepath.ToSlash(msgFile))))
+		script.WriteString(fmt.Sprintf("%d)\ncat %s > \"$1\"\n;;\n", idx+1, shPath(msgFile)))
 	}
 	script.WriteString("esac\n")
-	if err := os.WriteFile(editor, []byte(script.String()), 0o700); err != nil {
+	if err := g.writeFile(editor, []byte(script.String()), 0o700); err != nil {
 		return err
 	}
 	env := []string{
-		"GIT_SEQUENCE_EDITOR=sh " + shellQuote(filepath.ToSlash(sequence)),
-		"GIT_EDITOR=sh " + shellQuote(filepath.ToSlash(editor)),
+		"GIT_SEQUENCE_EDITOR=sh " + shPath(sequence),
+		"GIT_EDITOR=sh " + shPath(editor),
 	}
 	args := []string{"rebase", "--interactive", "--no-autostash"}
 	if autostash {

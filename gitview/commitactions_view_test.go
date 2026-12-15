@@ -20,7 +20,7 @@ func TestViewCommitActions(t *testing.T) {
 	var saved []byte
 	savedPatch := make(chan struct{})
 	v, app, wait := startView(t, Options{
-		Git: identity,
+		Host: envHost(identity),
 		saveFile: func(_, name string, data []byte) (string, error) {
 			saved = data
 			close(savedPatch)
@@ -136,7 +136,7 @@ func TestViewRebaseDialog(t *testing.T) {
 	git(t, repo, "branch", "side")
 
 	var saved State
-	v, app, wait := startView(t, Options{Git: identity, OnState: func(s State) { saved = s }})
+	v, app, wait := startView(t, Options{Host: envHost(identity), OnState: func(s State) { saved = s }})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.tracking.Branch == "main" }
 	wait(ready)
@@ -273,7 +273,7 @@ func TestInteractiveRebaseRefFilterReflogTrackingAndDetachedHead(t *testing.T) {
 	git(t, repo, "commit", "-q", "-m", "topic work")
 	git(t, repo, "switch", "-q", "main")
 
-	v, app, wait := startView(t, Options{Git: identity, Language: "en"})
+	v, app, wait := startView(t, Options{Host: envHost(identity), Language: "en"})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && !v.repo.loading && v.syncingOp() == "" && v.repo.loaded }
 	wait(func() bool { return ready() && v.tracking.Branch == "main" })

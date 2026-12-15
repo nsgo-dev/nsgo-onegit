@@ -64,7 +64,7 @@ func TestSubmodulesParseAndUI(t *testing.T) {
 	var openedRepo string
 	v, app, wait := startView(t, Options{
 		Language:       "en",
-		Git:            g,
+		Host:           envHost(g),
 		OpenRepository: func(p string) { openedRepo = p },
 	})
 	v.SetPath(repo)
@@ -97,7 +97,7 @@ func TestBisectWorkflowAndBanner(t *testing.T) {
 
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 	})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded }
@@ -171,7 +171,7 @@ func TestActivityLogAndDialog(t *testing.T) {
 	repo := testRepo(t)
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 	})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded }
@@ -208,7 +208,7 @@ func TestRepoSettingsAndIssueTrackerLinks(t *testing.T) {
 	var openedURL string
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OnState:  func(s State) { saved = s },
 		OpenURL:  func(u string) { openedURL = u },
 	})
@@ -304,7 +304,7 @@ func TestConflictResolverAndExternalTools(t *testing.T) {
 	var extMergeBase, extMergeOurs, extMergeTheirs string
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OpenExternalDiff: func(leftName string, left []byte, rightName string, right []byte) {
 			extDiffLeft, extDiffRight = string(left), string(right)
 		},

@@ -3,7 +3,6 @@ package gitview
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +47,7 @@ func TestToolbarCompactUtilitiesAndDarkStates(t *testing.T) {
 		v = New(Options{
 			Dispatch: cx.Post,
 			Language: "en",
-			Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+			Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 			CustomCommands: func(target string) []CustomCommandItem {
 				if target == "repository" {
 					return []CustomCommandItem{{ID: "repo-sync", Name: "Sync Subtree"}}
@@ -164,7 +163,7 @@ func TestAuditBugFixes(t *testing.T) {
 	var openedURLs []string
 	v, app, wait := startView(t, Options{
 		Language: "en",
-		Git:      g,
+		Host:     envHost(g),
 		OpenURL:  func(u string) { openedURLs = append(openedURLs, u) },
 	})
 	v.SetPath(repo)
@@ -286,7 +285,7 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 	var editorOpened, terminalOpened string
 	v, app, wait := startView(t, Options{
 		Language:       "en",
-		Git:            g,
+		Host:           envHost(g),
 		OpenInEditor:   func(p string) { editorOpened = p },
 		OpenInTerminal: func(d string) { terminalOpened = d },
 	})
@@ -478,7 +477,7 @@ func TestInteractiveRebaseRemoteBranchAndNonAncestorMenus(t *testing.T) {
 	git(t, mine, "fetch", "-q", "origin")
 	git(t, mine, "branch", "same-as-head")
 
-	v, app, wait := startView(t, Options{Language: "en", Git: g})
+	v, app, wait := startView(t, Options{Language: "en", Host: envHost(g)})
 	v.SetPath(mine)
 	ready := func() bool { return !v.Loading() && !v.repo.loading && v.syncingOp() == "" && v.repo.loaded }
 	wait(func() bool { return ready() && v.tracking.Branch == "main" })
@@ -557,15 +556,13 @@ func TestInteractiveRebaseRemoteBranchAndNonAncestorMenus(t *testing.T) {
 }
 
 func TestSamePath(t *testing.T) {
-	if !samePath("/a/b/", "/a/b") {
+	if !samePath("darwin", "/a/b/", "/a/b") || samePath("linux", "/a/B", "/a/b") {
 		t.Fatal("expected trailing slash normalization")
 	}
-	if samePath("", "/a/b") || !samePath("", "") {
+	if samePath("darwin", "", "/a/b") || !samePath("darwin", "", "") {
 		t.Fatal("unexpected empty path comparison")
 	}
-	if runtime.GOOS == "windows" {
-		if !samePath(`C:\Users\Demo\Repo`, `c:/users/demo/repo/`) {
-			t.Fatal("expected case-insensitive and separator-normalized path match on Windows")
-		}
+	if !samePath("windows", `C:\Users\Demo\Repo`, `c:/users/demo/repo/`) {
+		t.Fatal("expected case-insensitive and separator-normalized path match on Windows")
 	}
 }

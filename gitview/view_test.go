@@ -93,7 +93,7 @@ func TestViewOffersChangesAndRunsToolbarActions(t *testing.T) {
 	var written, writtenPaths []string
 	v, app, wait := startView(t, Options{
 		Language: "zh-Hans",
-		Git:      Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"),
+		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		OnState:  func(s State) { saved = s },
 		OnWrite: func(op, path string) {
 			written, writtenPaths = append(written, op), append(writtenPaths, path)
@@ -305,7 +305,7 @@ func TestViewRefAndCommitMenus(t *testing.T) {
 	git(t, mine, "branch", "feature")
 
 	var opened string
-	v, app, wait := startView(t, Options{Git: identity, OpenWorktree: func(path string) { opened = path }})
+	v, app, wait := startView(t, Options{Host: envHost(identity), OpenWorktree: func(path string) { opened = path }})
 	v.SetPath(mine)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.tracking.Branch != "" }
 	wait(ready)
@@ -434,7 +434,7 @@ func TestViewCommitMenuListsItsRefs(t *testing.T) {
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", "second")
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", "third")
 
-	v, app, wait := startView(t, Options{Git: identity})
+	v, app, wait := startView(t, Options{Host: envHost(identity)})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.tracking.Branch == "main" }
 	wait(ready)

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -16,8 +17,15 @@ func TestMain(m *testing.M) {
 		os.Setenv("GIT_CONFIG_COUNT", "1")
 		os.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
 		os.Setenv("GIT_CONFIG_VALUE_0", "false")
+		localHost = &host.Local{Env: os.Environ()}
 		return m.Run()
 	})
+}
+
+// envHost runs git on the local machine with the process environment and
+// g's additions.
+func envHost(g Git) host.Host {
+	return &host.Local{Env: append(os.Environ(), g.env...)}
 }
 
 // chmodWritable clears read-only attributes inside dir so Windows TempDir

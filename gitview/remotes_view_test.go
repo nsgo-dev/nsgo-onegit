@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 func TestViewGroupMenus(t *testing.T) {
@@ -249,7 +251,7 @@ func TestViewPushCreatesGitHubRepository(t *testing.T) {
 	log := filepath.Join(dir, "gh.log")
 	env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GH_LOG="+log, "GH_REMOTE="+bare)
 
-	v, app, wait := startView(t, Options{Git: Git{Env: env}})
+	v, app, wait := startView(t, Options{Host: &host.Local{Env: env}})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded }
 	wait(func() bool { return ready() && v.tracking.Branch == "main" })
@@ -274,10 +276,7 @@ func TestViewPushCreatesGitHubRepository(t *testing.T) {
 	}
 
 	// Without the GitHub CLI, the dialog says how to get it.
-	v.git = Git{Env: append(os.Environ(), "PATH=")}
-	dirs := ghDirs
-	ghDirs = nil
-	t.Cleanup(func() { ghDirs = dirs })
+	v.git = Git{Host: &host.Local{Env: append(os.Environ(), "PATH="), FallbackDirs: []string{}}}
 	git(t, repo, "remote", "remove", "origin")
 	v.openPush("")
 	wait(func() bool { return v.dialog.remotes != nil })

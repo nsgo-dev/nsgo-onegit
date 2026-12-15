@@ -38,7 +38,7 @@ type lfsDialog struct {
 }
 
 func (v *View) lfsClient() gitlfs.Client {
-	return gitlfs.Client{Runner: v.opts.LFSRunner}
+	return gitlfs.Client{Runner: v.opts.LFSRunner, Host: v.git.host()}
 }
 
 // openLFSDialog opens the Git LFS management dialog and refreshes its data off-engine.

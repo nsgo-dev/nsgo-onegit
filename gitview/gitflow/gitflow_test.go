@@ -28,8 +28,7 @@ func chmodWritable(t *testing.T, root string) {
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	hideConsole(cmd)
-	cmd.Env = cleanGitEnv(nil)
+	cmd.Env = testGitEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
@@ -102,7 +101,7 @@ func TestStatusAndInit(t *testing.T) {
 	if gotCfg != wantCfg {
 		t.Fatalf("Status config = %+v, want %+v", gotCfg, wantCfg)
 	}
-	if !branchExists(ctx, repo, "develop") {
+	if !(Client{}).branchExists(ctx, repo, "develop") {
 		t.Fatalf("expected develop branch to exist after Init")
 	}
 	// Working tree edit must remain intact on main.
@@ -153,7 +152,7 @@ func TestFeatureStartAndFinishNoFF(t *testing.T) {
 	if got := currentBranch(t, repo); got != "develop" {
 		t.Fatalf("current branch after FinishFeature = %q, want develop", got)
 	}
-	if branchExists(ctx, repo, "feature/login") {
+	if (Client{}).branchExists(ctx, repo, "feature/login") {
 		t.Fatalf("expected feature/login to be deleted")
 	}
 	// --no-ff produces a merge commit with 2 parents.
@@ -191,7 +190,7 @@ func TestFeatureFinishRebase(t *testing.T) {
 	if got := currentBranch(t, repo); got != "develop" {
 		t.Fatalf("current branch = %q, want develop", got)
 	}
-	if branchExists(ctx, repo, "feature/search") {
+	if (Client{}).branchExists(ctx, repo, "feature/search") {
 		t.Fatalf("expected feature/search to be deleted")
 	}
 	// Linear fast-forward after rebase -> 1 parent (commit + 1 parent = 2 hashes).
@@ -236,7 +235,7 @@ func TestReleaseStartAndFinish(t *testing.T) {
 	if got := currentBranch(t, repo); got != "develop" {
 		t.Fatalf("current branch after FinishRelease = %q, want develop", got)
 	}
-	if branchExists(ctx, repo, "release/1.2.0") {
+	if (Client{}).branchExists(ctx, repo, "release/1.2.0") {
 		t.Fatalf("expected release/1.2.0 to be deleted")
 	}
 
@@ -252,7 +251,7 @@ func TestReleaseStartAndFinish(t *testing.T) {
 	}
 
 	// BackMergeMaster ensures main is an ancestor of develop.
-	if !isAncestor(ctx, repo, "main", "develop") {
+	if !(Client{}).isAncestor(ctx, repo, "main", "develop") {
 		t.Fatalf("expected main to be back-merged into develop")
 	}
 	if _, err := os.Stat(filepath.Join(repo, "VERSION")); err != nil {
@@ -293,7 +292,7 @@ func TestHotfixStartAndFinish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishHotfix error: %v", err)
 	}
-	if branchExists(ctx, repo, "hotfix/1.0.1") {
+	if (Client{}).branchExists(ctx, repo, "hotfix/1.0.1") {
 		t.Fatalf("expected hotfix/1.0.1 to be deleted")
 	}
 	if tag := runTestGit(t, repo, "tag", "-l", "v1.0.1"); tag != "v1.0.1" {
@@ -344,7 +343,18 @@ func TestDirtyWorkingTreeSafetyAndConflict(t *testing.T) {
 		t.Fatalf("FinishFeature conflict err = %v, want ErrConflict", err)
 	}
 	// Feature branch must NOT be deleted when merge fails with conflict.
-	if !branchExists(ctx, repo, "feature/clash") {
+	if !(Client{}).branchExists(ctx, repo, "feature/clash") {
 		t.Fatalf("feature/clash was deleted despite merge conflict")
 	}
+}
+
+// testGitEnv is the process environment without GIT_* variables.
+func testGitEnv() []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
+			env = append(env, entry)
+		}
+	}
+	return env
 }

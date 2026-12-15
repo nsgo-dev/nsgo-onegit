@@ -14,9 +14,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +27,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/gitflow"
 	"github.com/nsgo-dev/nsgo-onegit/gitview/gitlfs"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
@@ -65,8 +63,11 @@ type Options struct {
 	Dispatch func(fn func())
 	// Invalidate hears every change the view shows.
 	Invalidate func()
-	// Git runs the git executable, such as with a login environment.
-	Git Git
+	// Host runs git and the hosting CLIs and holds the worktree's files;
+	// nil is this machine, as host.Local describes. Paths the view takes,
+	// shows and hands to the hooks below are the host's, except temporary
+	// copies of files from commits and stashes, written on this machine.
+	Host host.Host
 	// Language picks the built-in strings: a Chinese tag such as "zh-Hans"
 	// picks Chinese, anything else English.
 	Language string
@@ -117,10 +118,10 @@ type Options struct {
 	// OpenURL opens a web URL such as an issue tracker link. Nil falls back
 	// to Scope.OpenURL.
 	OpenURL func(rawURL string)
-	// LFSRunner overrides the Git LFS runner (for tests). Nil uses gitlfs.ExecRunner{}.
+	// LFSRunner overrides the Git LFS runner (for tests). Nil runs git on Host.
 	LFSRunner gitlfs.Runner
 	// PRClientFactory constructs a hosting.Client for a parsed remote repository.
-	// Nil uses hosting.NewClient(repo, nil).
+	// Nil runs the hosting CLIs on Host.
 	PRClientFactory func(hosting.RepoRef) hosting.Client
 	// CustomCommands returns custom commands matching target ("commit", "branch",
 	// "tag", "ref", "stash", "file"). Nil hides custom command submenus.
@@ -381,7 +382,7 @@ type repositoryState struct {
 
 // New creates a view showing nothing until SetPath.
 func New(opts Options) *View {
-	v := &View{opts: opts, git: opts.Git, state: opts.State, section: sectionCommits, messages: map[string]string{}, syncing: map[string]string{}, activity: NewActivityLog(maxActivityEntries)}
+	v := &View{opts: opts, git: Git{Host: opts.Host}, state: opts.State, section: sectionCommits, messages: map[string]string{}, syncing: map[string]string{}, activity: NewActivityLog(maxActivityEntries)}
 	for path, message := range opts.State.Drafts {
 		v.messages[path] = message
 	}
@@ -800,8 +801,8 @@ func (v *View) loadRepository() {
 					bisect, _ = git.BisectRefs(path)
 					bisect.Active = true
 				}
-				gitFlowCfg, gitFlowInit, _ = gitflow.Status(context.Background(), path)
-				usesLFS = gitlfs.RepoUsesLFS(path)
+				gitFlowCfg, gitFlowInit, _ = gitflow.Client{Host: git.host()}.Status(context.Background(), path)
+				usesLFS = gitlfs.Client{Host: git.host()}.RepoUsesLFS(context.Background(), path)
 			}
 		} else {
 			err = errorText(noHistory)
@@ -833,7 +834,7 @@ func (v *View) loadRepository() {
 			head = headCommit(commits)
 			if head == "" {
 				for _, c := range checkouts {
-					if samePath(c.Path, path) {
+					if samePath(git.os(), c.Path, path) {
 						head = c.Head
 						break
 					}
@@ -890,15 +891,16 @@ func (v *View) loadRepository() {
 	}()
 }
 
-// samePath reports whether two filesystem paths refer to the same location,
-// normalizing separators and comparing case-insensitively on Windows.
-func samePath(a, b string) bool {
+// samePath reports whether two paths on a host whose OS is goos refer to the
+// same location, normalizing separators and comparing case-insensitively on
+// Windows.
+func samePath(goos, a, b string) bool {
 	if a == "" || b == "" {
 		return a == b
 	}
-	ca := filepath.Clean(filepath.FromSlash(a))
-	cb := filepath.Clean(filepath.FromSlash(b))
-	if runtime.GOOS == "windows" {
+	ca := host.Clean(goos, host.FromSlash(goos, a))
+	cb := host.Clean(goos, host.FromSlash(goos, b))
+	if goos == "windows" {
 		return strings.EqualFold(ca, cb)
 	}
 	return ca == cb
@@ -1284,7 +1286,7 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 	}
 	// A repository's only worktree needs no list.
 	if len(v.repo.checkouts) > 1 {
-		if checkouts := filterCheckouts(v.repo.checkouts, query); len(checkouts) > 0 {
+		if checkouts := filterCheckouts(v.git.os(), v.repo.checkouts, query); len(checkouts) > 0 {
 			found = true
 			nodes = append(nodes, v.refGroup(cx, "worktrees", v.text("worktrees"), lucide.FolderGit2, true, query != "", v.worktreesGroupMenu, v.worktreeRows(cx, checkouts)))
 		}
@@ -1749,7 +1751,7 @@ func (v *View) worktreeRemoveDialogView(cx *core.Scope) core.Node {
 		alert:  true,
 		testID: "worktree-remove-dialog",
 		title: func() string {
-			return v.textf("worktree_remove_title", map[string]any{"Worktree": worktreeName(d.path)})
+			return v.textf("worktree_remove_title", map[string]any{"Worktree": v.worktreeName(d.path)})
 		},
 		body: func(cx *core.Scope) []core.Node {
 			return []core.Node{
@@ -1775,8 +1777,8 @@ func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
 	for _, item := range checkouts {
 		w := item
 		id := "worktrees/" + w.Path
-		isMain := mainPath != "" && samePath(w.Path, mainPath)
-		shown := func() bool { return samePath(w.Path, v.path) }
+		isMain := mainPath != "" && samePath(v.git.os(), w.Path, mainPath)
+		shown := func() bool { return samePath(v.git.os(), w.Path, v.path) }
 		tip := w.Path
 		if w.Branch != "" {
 			tip = w.Branch + "\n" + tip
@@ -1786,7 +1788,7 @@ func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
 			isShown := shown()
 			g := &menuGroups{}
 			if v.opts.OpenWorktree != nil && !isShown {
-				g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": worktreeName(w.Path)}), false, func() { v.opts.OpenWorktree(w.Path) })
+				g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": v.worktreeName(w.Path)}), false, func() { v.opts.OpenWorktree(w.Path) })
 			}
 			g.group()
 			if v.opts.OpenFile != nil {
@@ -1829,7 +1831,7 @@ func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
 			}
 			return g.items
 		}
-		rows = append(rows, v.treeItem(cx, worktreeName(w.Path), tip, 0,
+		rows = append(rows, v.treeItem(cx, v.worktreeName(w.Path), tip, 0,
 			func() bool { return v.section == sectionCommits && v.ref == id }, shown,
 			func() {
 				if w.Head != "" {
@@ -1868,18 +1870,18 @@ func (v *View) saveWorktreePatch(staged bool, paths []string, defaultName string
 }
 
 // worktreeName is the last part of a worktree's path.
-func worktreeName(p string) string { return path.Base(filepath.ToSlash(p)) }
+func (v *View) worktreeName(p string) string { return host.Base(v.git.os(), p) }
 
 // filterCheckouts keeps the worktrees whose name or branch contains query,
 // ignoring case. An empty query keeps every worktree.
-func filterCheckouts(checkouts []Checkout, query string) []Checkout {
+func filterCheckouts(goos string, checkouts []Checkout, query string) []Checkout {
 	query = strings.ToLower(query)
 	if query == "" {
 		return checkouts
 	}
 	var kept []Checkout
 	for _, w := range checkouts {
-		if strings.Contains(strings.ToLower(worktreeName(w.Path)), query) || strings.Contains(strings.ToLower(w.Branch), query) {
+		if strings.Contains(strings.ToLower(host.Base(goos, w.Path)), query) || strings.Contains(strings.ToLower(w.Branch), query) {
 			kept = append(kept, w)
 		}
 	}

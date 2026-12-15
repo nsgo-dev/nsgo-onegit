@@ -1,6 +1,6 @@
 // Package gitlfs wraps Git LFS CLI operations (availability, repository
 // detection, tracked patterns, file status, file locking and sync) with a
-// clean Git environment and injectable command runner.
+// clean Git environment, run on an injectable host or command runner.
 package gitlfs
 
 import (
@@ -11,12 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
 
 // DefaultTimeout bounds Git LFS commands when ctx has no deadline.
@@ -48,17 +47,16 @@ func (f RunnerFunc) Run(ctx context.Context, dir string, args ...string) ([]byte
 	return f(ctx, dir, args...)
 }
 
-// ExecRunner runs the system git executable with a clean non-interactive Git
-// environment and hidden Windows console windows.
-type ExecRunner struct {
-	// Env overrides os.Environ() as the base environment when non-nil.
-	Env []string
+// HostRunner runs git on Host, or on the local machine when Host is nil,
+// without prompting for credentials or taking optional locks.
+type HostRunner struct {
+	Host host.Host
 	// Timeout bounds commands when > 0 and ctx has no deadline.
 	Timeout time.Duration
 }
 
 // Run executes git with args in dir (passing -C dir when dir is non-empty).
-func (r ExecRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, error) {
+func (r HostRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -78,35 +76,10 @@ func (r ExecRunner) Run(ctx context.Context, dir string, args ...string) ([]byte
 	}
 	fullArgs = append(fullArgs, args...)
 
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	hideConsole(cmd)
-	cmd.Env = cleanGitEnv(r.Env)
-	cmd.WaitDelay = 2 * time.Second
-
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err := host.Run(ctx, r.Host, host.Command{Name: "git", Args: fullArgs,
+		Env: []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}, Stdout: &stdout, Stderr: &stderr})
 	return stdout.Bytes(), stderr.Bytes(), err
-}
-
-func cleanGitEnv(base []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			continue
-		}
-		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	return env
 }
 
 // FileStatus describes one Git LFS tracked file reported by git lfs ls-files.
@@ -131,16 +104,18 @@ type Lock struct {
 	LockedAt time.Time `json:"lockedAt,omitempty"`
 }
 
-// Client executes Git LFS operations using Runner (defaulting to ExecRunner).
+// Client executes Git LFS operations on Host, or on the local machine when
+// Host is nil. Runner, when set, runs its git commands instead.
 type Client struct {
 	Runner Runner
+	Host   host.Host
 }
 
 func (c Client) runner() Runner {
 	if c.Runner != nil {
 		return c.Runner
 	}
-	return ExecRunner{}
+	return HostRunner{Host: c.Host}
 }
 
 // Available reports whether git-lfs is installed and returns its version line.
@@ -161,31 +136,40 @@ func (c Client) Available(ctx context.Context) (string, bool) {
 	return line, true
 }
 
-// RepoUsesLFS reports whether repoPath appears to use Git LFS by inspecting
-// local .gitattributes files and the local .git/lfs directory (supporting both
-// normal checkouts and linked Git worktrees). It performs no network I/O.
+// RepoUsesLFS reports whether repoPath on the local machine appears to use
+// Git LFS, as Client.RepoUsesLFS does.
 func RepoUsesLFS(repoPath string) bool {
+	return (Client{}).RepoUsesLFS(context.Background(), repoPath)
+}
+
+// RepoUsesLFS reports whether repoPath appears to use Git LFS by inspecting
+// its .gitattributes files and .git/lfs directory on the host (supporting
+// both normal checkouts and linked Git worktrees). It runs no commands and
+// performs no network I/O.
+func (c Client) RepoUsesLFS(ctx context.Context, repoPath string) bool {
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
 		return false
 	}
-	if fileHasLFSFilter(filepath.Join(repoPath, ".gitattributes")) {
+	f := files{ctx: ctx, h: host.Or(c.Host)}
+	f.os = f.h.OS()
+	if f.hasLFSFilter(f.join(repoPath, ".gitattributes")) {
 		return true
 	}
-	gitDir, commonDir := resolveGitDirs(repoPath)
+	gitDir, commonDir := f.resolveGitDirs(repoPath)
 	if gitDir != "" {
-		if fileHasLFSFilter(filepath.Join(gitDir, "info", "attributes")) {
+		if f.hasLFSFilter(f.join(gitDir, "info", "attributes")) {
 			return true
 		}
-		if dirExists(filepath.Join(gitDir, "lfs")) {
+		if f.dirExists(f.join(gitDir, "lfs")) {
 			return true
 		}
 	}
 	if commonDir != "" && commonDir != gitDir {
-		if fileHasLFSFilter(filepath.Join(commonDir, "info", "attributes")) {
+		if f.hasLFSFilter(f.join(commonDir, "info", "attributes")) {
 			return true
 		}
-		if dirExists(filepath.Join(commonDir, "lfs")) {
+		if f.dirExists(f.join(commonDir, "lfs")) {
 			return true
 		}
 	}
@@ -627,8 +611,17 @@ func firstLine(s string) string {
 	return s
 }
 
-func fileHasLFSFilter(path string) bool {
-	data, err := os.ReadFile(path)
+// files reads a host's files.
+type files struct {
+	ctx context.Context
+	h   host.Host
+	os  string
+}
+
+func (f files) join(elem ...string) string { return host.Join(f.os, elem...) }
+
+func (f files) hasLFSFilter(path string) bool {
+	data, err := f.h.ReadFile(f.ctx, path)
 	if err != nil {
 		return false
 	}
@@ -649,9 +642,9 @@ func fileHasLFSFilter(path string) bool {
 	return false
 }
 
-func resolveGitDirs(repoPath string) (gitDir, commonDir string) {
-	dotGit := filepath.Join(repoPath, ".git")
-	info, err := os.Stat(dotGit)
+func (f files) resolveGitDirs(repoPath string) (gitDir, commonDir string) {
+	dotGit := f.join(repoPath, ".git")
+	info, err := f.h.Stat(f.ctx, dotGit)
 	if err != nil {
 		return "", ""
 	}
@@ -659,7 +652,7 @@ func resolveGitDirs(repoPath string) (gitDir, commonDir string) {
 		return dotGit, dotGit
 	}
 	// Linked worktrees store a "gitdir: <path>" file at .git.
-	data, err := os.ReadFile(dotGit)
+	data, err := f.h.ReadFile(f.ctx, dotGit)
 	if err != nil {
 		return "", ""
 	}
@@ -669,24 +662,24 @@ func resolveGitDirs(repoPath string) (gitDir, commonDir string) {
 		return "", ""
 	}
 	gitDir = strings.TrimSpace(rawDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repoPath, gitDir)
+	if !host.IsAbs(f.os, gitDir) {
+		gitDir = f.join(repoPath, gitDir)
 	}
-	gitDir = filepath.Clean(gitDir)
+	gitDir = host.Clean(f.os, gitDir)
 	commonDir = gitDir
-	if rawCommon, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+	if rawCommon, err := f.h.ReadFile(f.ctx, f.join(gitDir, "commondir")); err == nil {
 		cd := strings.TrimSpace(firstLine(string(rawCommon)))
 		if cd != "" {
-			if !filepath.IsAbs(cd) {
-				cd = filepath.Join(gitDir, cd)
+			if !host.IsAbs(f.os, cd) {
+				cd = f.join(gitDir, cd)
 			}
-			commonDir = filepath.Clean(cd)
+			commonDir = host.Clean(f.os, cd)
 		}
 	}
 	return gitDir, commonDir
 }
 
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
+func (f files) dirExists(path string) bool {
+	info, err := f.h.Stat(f.ctx, path)
 	return err == nil && info.IsDir()
 }

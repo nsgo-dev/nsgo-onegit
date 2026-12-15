@@ -1,8 +1,8 @@
 package gitview
 
 import (
-	"os"
-	"path/filepath"
+	"errors"
+	"io/fs"
 	"slices"
 	"strings"
 )
@@ -36,7 +36,7 @@ func (g Git) Submodules(path string) ([]Submodule, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(top, ".gitmodules")); os.IsNotExist(err) {
+	if _, err := g.stat(g.join(top, ".gitmodules")); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	urls := g.submoduleURLs(top)
@@ -49,8 +49,8 @@ func (g Git) Submodules(path string) ([]Submodule, error) {
 
 // submoduleURLs maps each submodule path in top/.gitmodules to its URL.
 func (g Git) submoduleURLs(top string) map[string]string {
-	gm := filepath.Join(top, ".gitmodules")
-	if _, err := os.Stat(gm); err != nil {
+	gm := g.join(top, ".gitmodules")
+	if _, err := g.stat(gm); err != nil {
 		return nil
 	}
 	out, err := g.Run(top, "config", "--file", gm, "--get-regexp", `^submodule\..*\.(path|url)$`)
