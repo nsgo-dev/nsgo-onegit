@@ -13,7 +13,8 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // repoTracking holds in-memory ahead/behind commit counts and cached hosting

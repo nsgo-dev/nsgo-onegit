@@ -7,7 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // opRepoConfig is the Git write updating repository-local config.

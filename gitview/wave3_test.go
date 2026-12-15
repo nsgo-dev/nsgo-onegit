@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitlfs"
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitlfs"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 func TestGitFlowInitStartAndFinish(t *testing.T) {

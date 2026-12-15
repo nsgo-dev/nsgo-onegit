@@ -10,7 +10,7 @@ import (
 )
 
 // Toolbar is the view's primary Git sync actions (Fetch, Pull, Push, Stash)
-// rendered as a grounded segmented inset pill for Onegit's title bar.
+// rendered as a grounded segmented inset pill for the host's title bar.
 func (v *View) Toolbar(size core.Points) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
 		return v.ToolbarCompact(cx, nil)

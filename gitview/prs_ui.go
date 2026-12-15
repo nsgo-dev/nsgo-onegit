@@ -13,7 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // opPRCheckout is the Git write fetching and checking out a pull request branch.

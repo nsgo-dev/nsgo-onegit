@@ -12,7 +12,8 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitview"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview"
 )
 
 type sidebarState struct {

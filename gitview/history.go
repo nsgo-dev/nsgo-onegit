@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // Tabs of the selected commit's details.

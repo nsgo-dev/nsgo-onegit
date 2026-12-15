@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitlfs"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitlfs"
 )
 
 // opLFS is the Git write running a Git LFS command.

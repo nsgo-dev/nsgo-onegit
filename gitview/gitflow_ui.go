@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitflow"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitflow"
 )
 
 // opGitFlow is the Git write initializing or running a Git Flow action.

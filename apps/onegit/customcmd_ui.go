@@ -11,8 +11,9 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitview"
+
+	"github.com/nsgo-dev/nsgo-onegit/apps/onegit/internal/customcmd"
+	"github.com/nsgo-dev/nsgo-onegit/gitview"
 )
 
 // customCmdEditorState holds form state for creating or editing a custom command.

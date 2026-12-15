@@ -9,7 +9,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitview"
+
+	"github.com/nsgo-dev/nsgo-onegit/gitview"
 )
 
 // The sidebar's width when the window first opens, and its limits.

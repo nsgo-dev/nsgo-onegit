@@ -1,15 +1,19 @@
 # Git view
 
-`apps/onegit/internal/gitview` is Onegit's internal repository view built on NSGo. Onegit owns the window, multi-repository sidebar, title-bar layout and external integrations; `gitview` owns its sync toolbar, utility menu, refs pane, content views, dialogs and Git operations.
+`gitview` (import path `github.com/nsgo-dev/nsgo-onegit/gitview`) is an embeddable NSGo component showing one Git worktree at a time. Onegit is one host; other NSGo apps, such as Heron, embed it too. The host owns the window, where the toolbar goes, persistence and navigation between repositories; `gitview` owns its toolbar, utility menu, refs pane, content views, dialogs and Git operations.
 
-## Host integration
+## Embedding contract
 
-`gitview` never talks directly to Onegit's window or storage. Instead, Onegit constructs a `View` with injected callbacks and binds it to a long-lived engine scope:
+The view never reaches into its host's state, storage, theme or window layout. Everything it needs crosses `Options` or the methods below, so a host needs only `Options.Dispatch` and a worktree path to show a working view.
 
-- **Engine dispatch (`Dispatch`):** required callback (`Scope.Post`) through which all background Git, LFS, hosting and stats results return to the engine thread.
-- **State and refresh (`State`, `OnState`, `Invalidate`, `OnWrite`):** persisted view preferences round-trip through the host's `state.yaml`, `Invalidate` triggers title-bar updates, and `OnWrite` notifies the host to reload worktrees (`OpWorktree`) or sidebar tracking counts.
-- **Navigation and platform hooks:** worktree switching (`OpenWorktree`), opening submodules (`OpenRepository`), file/URL openers, editors/terminals, patch pickers, external diff/merge tools and Custom Commands all cross injected callbacks so tests stub them cleanly.
-- **Test seams:** Git environment, LFS runner and hosting PR client factory are injectable so tests run against temporary repositories without network calls or real CLIs.
+- **Lifecycle:** `New(Options)` creates a view showing nothing. `Bind` attaches it to a long-lived engine scope that outlives every place it shows, such as the window's; `Node` builds the view once and fills the space it is given. `SetPath` shows a worktree (empty clears it), `Reload` rereads after changes the host knows about, since the view never polls, and `Close` drops pending results and temporary files when the host discards it.
+- **Toolbar:** `ToolbarCompact` (Fetch, Pull, Push, Stash) and `ToolbarUtilities` (Activity indicator and Repository Actions menu) are separate nodes the host places, typically in its title bar. Its `compact` callback collapses the labels to icons for narrow windows. `DialogInset` keeps dialogs below that bar.
+- **Persistence:** `State` restores remembered layout and choices and `OnState` hands back each change; the host decides where to store it (`State` has YAML and JSON tags). The view itself writes only its avatar cache in `AvatarDir` and temporary files.
+- **Writes:** `OnWrite(op, path)` reports every finished Git write, failed or not, so the host can refresh what it shows around the view; `OpWorktree` means the repository's worktrees changed.
+- **Look and language:** colors come from the host's NSGo theme (`ui.ColorsOf`, light or dark), and strings from `Options.Language` (a `zh` tag picks Chinese, anything else English), changeable later with `SetLanguage`.
+- **Optional hooks:** file and URL openers, editors and terminals, `OpenWorktree`, `OpenRepository`, patch pickers, external diff/merge tools, Custom Commands and `Toaster` are optional. A nil hook hides its actions or falls back to NSGo's platform behavior.
+- **Locality:** Git runs through the `git` executable with `Options.Git.Env`, and files are read from the local disk, so the path must be on the host's machine. Hosts should drop inherited `GIT_*` variables, as Onegit does.
+- **Test seams:** the LFS runner and hosting PR client factory are injectable so tests run against temporary repositories without network calls or real CLIs.
 
 ## Layout and core interactions
 
@@ -23,12 +27,12 @@ The view splits into a refs pane on the left and a content area on the right, pa
 
 ## Subsystem integration
 
-Specialized features live in sibling internal packages and plug into `gitview` dialogs and menus without leaking UI state back into those packages:
+Specialized features live in UI-free subpackages of `gitview` and plug into its dialogs and menus without leaking UI state back into them:
 
-- `internal/gitflow` executes Git Flow init and feature/release/hotfix workflows over `git` config and commands.
-- `internal/gitlfs` detects LFS locally without network access and drives tracked patterns, files and lock management.
-- `internal/hosting` parses remote URLs, generates issue tracker links and backs the Pull Requests view through `gh`/`glab` with web fallbacks.
-- `internal/gitstats` aggregates commit statistics and repository benchmarks off-engine.
+- `gitview/gitflow` executes Git Flow init and feature/release/hotfix workflows over `git` config and commands.
+- `gitview/gitlfs` detects LFS locally without network access and drives tracked patterns, files and lock management.
+- `gitview/hosting` parses remote URLs, generates issue tracker links and backs the Pull Requests view through `gh`/`glab` with web fallbacks.
+- `gitview/gitstats` aggregates commit statistics and repository benchmarks off-engine.
 
 ## Concurrency and safety boundaries
 

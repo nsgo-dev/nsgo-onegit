@@ -13,7 +13,7 @@ import (
 )
 
 // OpWorktree is the Git write adding a worktree, or removing one with its
-// branch, after which Onegit rereads the repository's worktrees.
+// branch, after which the host should reread the repository's worktrees.
 const OpWorktree = "worktree"
 
 // Git writes of the refs' menus, besides opSwitch, OpWorktree and deletion.

@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // repoSettingsDialog edits local Git identity, issue tracker rules, and

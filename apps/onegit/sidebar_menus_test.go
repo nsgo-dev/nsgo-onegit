@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
-	"github.com/oneo-me/onegit/apps/onegit/internal/launchers"
+
+	"github.com/nsgo-dev/nsgo-onegit/apps/onegit/internal/customcmd"
+	"github.com/nsgo-dev/nsgo-onegit/apps/onegit/internal/launchers"
 )
 
 func findPopupItem(items []nsgotest.MenuItem, label string) (nsgotest.MenuItem, bool) {

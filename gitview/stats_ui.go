@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitstats"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitstats"
 )
 
 const (
