@@ -1,6 +1,6 @@
 # Onegit architecture
 
-Onegit is a single Go module at the repository root built on [NSGo](https://github.com/nsgo-dev/nsgo). It combines a multi-repository sidebar, a worktree-centered repository page and settings with persisted state. All Git access runs through `git` on `PATH`; optional hosting CLIs (`gh`, `glab`) power repository creation and Pull/Merge Requests, with web fallbacks for other hosts.
+Onegit is a single Go module, `github.com/nsgo-dev/nsgo-onegit`, at the repository root built on [NSGo](https://github.com/nsgo-dev/nsgo). The app lives in `apps/onegit`; its Git view is a public package other NSGo apps embed. Onegit combines a multi-repository sidebar, a worktree-centered repository page and settings with persisted state. All Git access runs through `git` on `PATH`; optional hosting CLIs (`gh`, `glab`) power repository creation and Pull/Merge Requests, with web fallbacks for other hosts.
 
 ## Code map
 
@@ -14,15 +14,15 @@ Onegit is a single Go module at the repository root built on [NSGo](https://gith
 | `apps/onegit/projects*.go`, `groups.go`, `state.go` | Scanning, manual add/clone/init, sidebar tree, tracking counts, groups, icons, removal and state |
 | `apps/onegit/worktrees*.go` | Worktree listing and active worktree selection |
 | `apps/onegit/repository_ui.go`, `launchers_ui.go` | Window root, repository page, title bar, launchers and view integration hooks |
-| `apps/onegit/internal/gitview/` | Internal Git view: sync toolbar, refs pane, changes, commit graph, conflict resolver, tools and Git CLI |
 | `apps/onegit/internal/launchers/` | File managers, terminals and editors: catalog, detection and opening a directory |
 | `apps/onegit/internal/customcmd/` | Custom Commands model, persistence, Fork JSON importer, expansion and runner |
 | `apps/onegit/internal/exttools/` | External diff/merge tool catalog, detection, arg templates and temp-file staging |
-| `apps/onegit/internal/gitflow/` | Pure-Go Git Flow engine over the `git` CLI |
-| `apps/onegit/internal/gitlfs/` | Git LFS detection, tracked patterns, file status, locks and sync |
-| `apps/onegit/internal/gitstats/` | Streaming `git log` repository statistics and benchmark runner |
-| `apps/onegit/internal/hosting/` | Remote URL parsing, PR/MR CLI client with web fallback and issue link rules |
 | `apps/onegit/assets/`, `apps/onegit/nsgo.yaml` | App icons, metadata and packaging targets (`apps/onegit/dist/`) |
+| `gitview/` | Embeddable Git view: sync toolbar, refs pane, changes, commit graph, conflict resolver, tools and Git CLI |
+| `gitview/gitflow/` | Pure-Go Git Flow engine over the `git` CLI |
+| `gitview/gitlfs/` | Git LFS detection, tracked patterns, file status, locks and sync |
+| `gitview/gitstats/` | Streaming `git log` repository statistics and benchmark runner |
+| `gitview/hosting/` | Remote URL parsing, PR/MR CLI client with web fallback and issue link rules |
 
 ## Boundaries
 
@@ -69,4 +69,4 @@ Manual review is still required for native file, directory, icon and save picker
 | --- | --- |
 | [Project discovery](docs/architecture/project-discovery.md) | Changing scanning, manual repositories, tracking counts, sidebar groups, icons or Quick Launch |
 | [Repository page](docs/architecture/repository-page.md) | Changing worktree switching, title bar layout, launchers, external tools or custom commands |
-| [Git view](docs/architecture/git-view.md) | Changing `apps/onegit/internal/gitview` |
+| [Git view](docs/architecture/git-view.md) | Changing `gitview` or embedding it in another app |

@@ -16,7 +16,8 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/onegit/apps/onegit/internal/launchers"
+
+	"github.com/nsgo-dev/nsgo-onegit/apps/onegit/internal/launchers"
 )
 
 // scanProjects reads the parent directory's projects in the background,

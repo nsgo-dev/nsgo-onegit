@@ -1,9 +1,9 @@
-module github.com/oneo-me/onegit
+module github.com/nsgo-dev/nsgo-onegit
 
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.6.0
+	github.com/nsgo-dev/nsgo v0.6.1-nightly.20261215
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/image v0.49.0
 )

@@ -1,13 +1,13 @@
-// Package gitview is Onegit's Git repository view: a refs pane with the
-// worktree's uncommitted changes, the history, worktrees and the branches,
-// remote branches and tags, beside the chosen section, either the changed
-// files or the revision graph with the selected commit's details. It also
-// runs the Git writes its toolbar and its refs' and commits' menus ask for,
-// with their dialogs.
+// Package gitview is an embeddable Git repository view for NSGo apps: a
+// refs pane with the worktree's uncommitted changes, the history, worktrees
+// and the branches, remote branches and tags, beside the chosen section,
+// either the changed files or the revision graph with the selected commit's
+// details. It also runs the Git writes its toolbar and its refs' and
+// commits' menus ask for, with their dialogs.
 //
-// Onegit owns the window, the project list and the toolbar's place; the view
-// owns everything inside its area. Git runs off the engine and results
-// return through Options.Dispatch.
+// The host owns the window, the toolbar's place and persistence; the view
+// owns everything inside its area and follows the host's NSGo theme. Git
+// runs off the engine and results return through Options.Dispatch.
 package gitview
 
 import (
@@ -28,9 +28,9 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitflow"
-	"github.com/oneo-me/onegit/apps/onegit/internal/gitlfs"
-	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitflow"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/gitlfs"
+	"github.com/nsgo-dev/nsgo-onegit/gitview/hosting"
 )
 
 // CustomCommandItem describes a custom command shown in a context submenu.
