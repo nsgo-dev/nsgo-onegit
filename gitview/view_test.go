@@ -234,6 +234,52 @@ func TestViewRemembersRefFolders(t *testing.T) {
 	}
 }
 
+// TestViewFollowsHostRefsWidth binds the refs pane's width to a host's
+// signal, as one shared by several windows: setting it moves the pane, and
+// dragging the pane reports the width, clamped, without saving it in State.
+func TestViewFollowsHostRefsWidth(t *testing.T) {
+	repo := testRepo(t)
+	var v *View
+	var shared *core.Signal[core.Points]
+	var reported []core.Points
+	var saved []State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		shared = core.NewSignal(cx, core.Points(300))
+		v = New(Options{Dispatch: cx.Post, RefsWidth: shared.Get,
+			OnRefsWidth: func(w core.Points) { reported = append(reported, w); shared.Set(w) },
+			OnState:     func(s State) { saved = append(saved, s) }})
+		v.Bind(cx)
+		cx.Cleanup(v.Close)
+		return v.Node()
+	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	v.SetPath(repo)
+	app.WaitUntil(10*time.Second, func() bool { return v.repo.loaded && !v.repo.loading })
+	width := func() core.Points { return app.Find("id:refs-pane").Frame.Size.Width }
+	if w := width(); w != 300 {
+		t.Fatalf("pane %v, want the host's 300", w)
+	}
+
+	shared.Set(250)
+	app.Settle()
+	if w := width(); w != 250 {
+		t.Fatalf("pane %v after the host set 250", w)
+	}
+
+	app.Pan("id:split-handle-0", core.Point{X: 40})
+	if w := width(); w != 290 || !slices.Equal(reported, []core.Points{290}) {
+		t.Fatalf("pane %v, reported %v after a drag of 40", w, reported)
+	}
+	app.Pan("id:split-handle-0", core.Point{X: 400})
+	if w := width(); w != RefsMaxWidth || reported[len(reported)-1] != RefsMaxWidth {
+		t.Fatalf("pane %v, reported %v past the maximum", w, reported)
+	}
+	for _, s := range saved {
+		if s.RefsWidth != refsWidth {
+			t.Fatalf("saved RefsWidth %v", s.RefsWidth)
+		}
+	}
+}
+
 func TestViewShowsErrorOutsideRepository(t *testing.T) {
 	v, app, wait := startView(t, Options{})
 	v.SetPath(t.TempDir())
