@@ -50,11 +50,17 @@ type CustomCommandContext struct {
 	SelectedFiles []string
 }
 
-// Default widths of the refs pane and the file trees, and their limits; the
-// section keeps at least sectionMinWidth.
+// RefsMinWidth and RefsMaxWidth bound the refs pane's width.
 const (
-	refsWidth, refsMinWidth, refsMaxWidth, sectionMinWidth = 220, 160, 400, 320
-	treeWidth                                              = 260
+	RefsMinWidth core.Points = 160
+	RefsMaxWidth core.Points = 400
+)
+
+// Default widths of the refs pane and the file trees; the section keeps at
+// least sectionMinWidth.
+const (
+	refsWidth, sectionMinWidth = 220, 320
+	treeWidth                  = 260
 )
 
 // Options configure a View. Dispatch is required; the rest is optional.
@@ -78,6 +84,12 @@ type Options struct {
 	// them whenever the user changes them.
 	State   State
 	OnState func(State)
+	// RefsWidth, when set, is the refs pane's width instead of
+	// State.RefsWidth: the pane follows the signals it reads, and
+	// OnRefsWidth hears the width, within RefsMinWidth and RefsMaxWidth,
+	// the user dragged the pane to. Both are called on the engine.
+	RefsWidth   func() core.Points
+	OnRefsWidth func(core.Points)
 	// OnWrite reports that a Git write the view ran, named op, finished in
 	// the worktree at path, whether or not it failed.
 	OnWrite func(op, path string)
@@ -390,7 +402,7 @@ func New(opts Options) *View {
 	if v.state.RefsWidth <= 0 {
 		v.state.RefsWidth = refsWidth
 	}
-	v.state.RefsWidth = min(v.state.RefsWidth, refsMaxWidth)
+	v.state.RefsWidth = min(v.state.RefsWidth, float32(RefsMaxWidth))
 	if v.state.TreeWidth <= 0 {
 		v.state.TreeWidth = treeWidth
 	}
@@ -1090,13 +1102,28 @@ func (v *View) render(cx *core.Scope) core.Node {
 // split puts the refs pane beside the section, the user dragging the line
 // between them.
 func (v *View) split(cx *core.Scope) core.Node {
-	return ui.ResizablePanelGroup{Axis: base.Horizontal, Style: ui.FillRest,
+	width := func() core.Points {
+		if f := v.opts.RefsWidth; f != nil {
+			if w := f(); w > 0 {
+				return w
+			}
+		}
+		return core.Points(v.state.RefsWidth)
+	}
+	resize := func(size core.Points) {
+		size = min(max(size, RefsMinWidth), RefsMaxWidth)
+		if v.opts.RefsWidth != nil {
+			if v.opts.OnRefsWidth != nil {
+				v.opts.OnRefsWidth(size)
+			}
+			return
+		}
+		v.state.RefsWidth = float32(size)
+		v.saveState()
+	}
+	return ui.ResizablePanelGroup{Axis: base.Horizontal, Style: ui.FillRest, TestID: "split",
 		Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return core.Points(v.state.RefsWidth) }, MinSize: refsMinWidth, MaxSize: refsMaxWidth,
-				OnResize: func(size core.Points) {
-					v.state.RefsWidth = min(float32(size), refsMaxWidth)
-					v.saveState()
-				},
+			{Size: width, MinSize: RefsMinWidth, MaxSize: RefsMaxWidth, OnResize: resize, TestID: "refs-pane",
 				Style: core.Style{MinHeight: core.Pt(0)}, Children: []core.Node{v.refsPane(cx)}},
 			{MinSize: sectionMinWidth, Style: core.Style{MinHeight: core.Pt(0), MinWidth: core.Pt(0)}, Children: []core.Node{v.sectionView(cx)}},
 		}}
