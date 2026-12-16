@@ -10,6 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://nsgo.dev/onegit/"><img alt="官网" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-nsgo.dev%2Fonegit-0969da"></a>
+  <a href="https://nsgo.dev/onegit/docs/"><img alt="文档" src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-nsgo.dev%2Fonegit%2Fdocs-0969da"></a>
+  <a href="../../LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
   <a href="https://oneo.me"><img alt="博客" src="https://img.shields.io/badge/%E5%8D%9A%E5%AE%A2-oneo.me-0969da"></a>
   <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
@@ -35,14 +41,16 @@
 
 ## 运行
 
-Onegit 尚未发布，请按[开发](#开发)从源码构建。运行时需能从 `PATH` 找到 Git。
+Onegit 还没有可下载的发布版本。仓库中已打版本标签，但没有发布安装包，请按[开发](#开发)从源码构建。运行时需能从 `PATH` 找到 Git。
 
 ## 快速开始
 
 1. 按 `⌘,` 打开设置选择项目父目录，或点击侧边栏 `+` 添加、克隆、初始化仓库。
 2. 等待后台扫描填充侧边栏，或按 `⌘P` 打开快速启动。
 3. 选择项目；要就地切换到另一个 worktree，双击在其中检出的分支（在提交图中以文件夹标记）。
-4. 用 `⌘1` 查看当前更改、`⌘2` 查看全部提交，或在标题栏使用同步、活动日志与仓库工具。
+4. 用 `⌘1` 查看当前更改、`⌘2` 查看全部提交，或在标题栏使用同步与仓库操作菜单。
+
+[用户指南](https://nsgo.dev/onegit/docs/)介绍了所有功能、快捷键与设置。
 
 ## 开发
 
@@ -69,7 +77,7 @@ GOWORK=off go tool nsgo build apps/onegit
 
 测试均为无界面运行，不会打开窗口或原生对话框。目录、图标与保存选择器、各界面外观、打包与应用图标需人工检查。
 
-`go tool nsgo build apps/onegit` 构建 [apps/onegit/nsgo.yaml](../../apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。Windows 安装程序需要 NSIS（`brew install makensis`）。
+`go tool nsgo build apps/onegit` 构建 [apps/onegit/nsgo.yaml](../../apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。
 
 修改代码前先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作规则见 [AGENTS.md](../../AGENTS.md)。发布历史见 [GitHub Releases](https://github.com/nsgo-dev/nsgo-onegit/releases)，未发布变更记录见 [changelog.d/](../../changelog.d/README.md)。
 

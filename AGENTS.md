@@ -36,5 +36,6 @@ Onegit is a worktree-centered native Git client for working across many Git repo
 - Record user-visible outcomes as one-clause bullets with author credits (such as `(#12 by @alice)`) in kebab-case fragments under `changelog.d/` using Keep a Changelog `###` headings, never directly in `CHANGELOG.md`.
 - At release time, integrate `changelog.d/` into `CHANGELOG.md` and remove the published section once its GitHub Release is live.
 - Never add roadmap files; track planned work and gaps in GitHub Issues.
-- Keep `README.md` at the root and translations under `docs/readme/` (including `docs/readme/README.zh-CN.md`) equivalent; all other docs and code comments are English (UI strings and test fixtures follow product content).
+- Keep `README.md` at the root and translations under `docs/readme/` (including `docs/readme/README.zh-CN.md`) equivalent; other docs, except `docs/public/zh/`, and code comments are English (UI strings and test fixtures follow product content).
+- Update the user guides in `docs/public/` ([conventions](docs/public/README.md)) in both languages when behavior they describe changes.
 - Keep documentation on the code branch and reconcile it during merges.
