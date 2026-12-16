@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="../../apps/onegit/assets/Icon.png" alt="Onegit" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/zh-dark.webp">
+    <img src="../../.github/banner/zh-light.webp" alt="Onegit：以 Worktree 为中心的多仓库原生 Git 客户端" width="100%">
+  </picture>
 </p>
-
-<h1 align="center">Onegit</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> |
