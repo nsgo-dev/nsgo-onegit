@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="apps/onegit/assets/Icon.png" alt="Onegit" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/banner/en-dark.webp">
+    <img src=".github/banner/en-light.webp" alt="Onegit: worktree-centered native Git client for multi-repo workflows" width="100%">
+  </picture>
 </p>
-
-<h1 align="center">Onegit</h1>
 
 <p align="center">
   <strong>English</strong> |
