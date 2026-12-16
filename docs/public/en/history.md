@@ -5,7 +5,7 @@ group: Using Onegit
 order: 13
 ---
 
-**All commits** (`⌘2`) shows the repository's commit graph with every branch, tag and stash. Select a commit to see its message, files and diffs; `⌘⇧D` shows or hides those details.
+**All commits** (`⌘2`) shows the repository's commit graph with every branch, tag and stash. Expand the docked bottom details panel from its header row or with `⌘⇧D` to inspect the selected commit's message, files and diffs.
 
 ## Find commits
 

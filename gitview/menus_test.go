@@ -232,7 +232,9 @@ func TestAuditBugFixes(t *testing.T) {
 	// Bug #6: Reset File to disables State at Commit… on 'D' and State Before Commit… on 'A'.
 	app.Press("id:all-commits")
 	app.Press(commitRow("add-and-del"))
-	wait(func() bool { return v.history.selected == addDelHash && v.history.open })
+	wait(func() bool { return v.history.selected == addDelHash })
+	app.Press("id:toggle-details")
+	wait(func() bool { return v.history.open })
 	app.Press("role:tab Changes")
 	wait(func() bool { return v.history.changes.loaded && !v.history.changes.loading })
 
@@ -446,6 +448,7 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 
 	// Commit message tab context menu copies short SHA.
 	app.Press(commitRow("init"))
+	app.Press("id:toggle-details")
 	app.WaitFor("id:commit-message-pane", time.Second)
 	app.RightClick("id:commit-message-pane")
 	app.ChoosePopup("Copy Short SHA")
