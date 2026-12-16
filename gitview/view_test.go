@@ -273,9 +273,11 @@ func TestViewFetchDialog(t *testing.T) {
 	if !saved.FetchBranch {
 		t.Fatalf("state %+v", saved)
 	}
+	// A local fetch may already be done when the press returns, so wait
+	// for its result rather than catching it running.
 	app.Press("id:sync-dialog >> id:confirm")
-	if v.syncingOp() != opFetch {
-		t.Fatalf("fetch did not start: %q", v.syncingOp())
+	if v.dialog.open {
+		t.Fatal("fetch dialog stayed open")
 	}
 	wait(func() bool { return v.syncingOp() == "" && v.tracking.Behind == 1 })
 	if out, _ := v.git.Run(mine, "branch", "-r", "--list", "origin/other"); out != "" {

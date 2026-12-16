@@ -165,19 +165,46 @@ func TestGitLFSDialogAndFileLockMenus(t *testing.T) {
 	}
 }
 
+// fakePRClient is a hosting client whose state the dialog reads and writes
+// on its request goroutines while the test changes it.
 type fakePRClient struct {
+	mu        sync.Mutex
 	repo      hosting.RepoRef
 	prs       []hosting.PullRequest
 	createErr error
 	created   []hosting.CreatePROptions
 }
 
-func (f *fakePRClient) Repo() hosting.RepoRef { return f.repo }
-func (f *fakePRClient) Available() bool       { return f.createErr == nil }
+func (f *fakePRClient) setRepo(r hosting.RepoRef) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repo = r
+}
+
+func (f *fakePRClient) setCreateErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createErr = err
+}
+
+func (f *fakePRClient) Repo() hosting.RepoRef {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.repo
+}
+func (f *fakePRClient) Available() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.createErr == nil
+}
 func (f *fakePRClient) ListPRs(context.Context, string, hosting.ListPRsOptions) ([]hosting.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return append([]hosting.PullRequest(nil), f.prs...), nil
 }
 func (f *fakePRClient) ViewPR(_ context.Context, _ string, number int) (hosting.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, pr := range f.prs {
 		if pr.Number == number {
 			return pr, nil
@@ -186,6 +213,8 @@ func (f *fakePRClient) ViewPR(_ context.Context, _ string, number int) (hosting.
 	return hosting.PullRequest{}, hosting.ErrInvalidPRNumber
 }
 func (f *fakePRClient) CreatePR(_ context.Context, _ string, opts hosting.CreatePROptions) (hosting.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.createErr != nil {
 		return hosting.PullRequest{}, f.createErr
 	}
@@ -194,8 +223,10 @@ func (f *fakePRClient) CreatePR(_ context.Context, _ string, opts hosting.Create
 	f.prs = append([]hosting.PullRequest{pr}, f.prs...)
 	return pr, nil
 }
-func (f *fakePRClient) ListPRsURL() string                   { return f.repo.ListPRsURL() }
-func (f *fakePRClient) CreatePRURL(base, head string) string { return f.repo.ComparePRURL(base, head) }
+func (f *fakePRClient) ListPRsURL() string { return f.Repo().ListPRsURL() }
+func (f *fakePRClient) CreatePRURL(base, head string) string {
+	return f.Repo().ComparePRURL(base, head)
+}
 
 func TestPullRequestsDialogAndFallback(t *testing.T) {
 	repo := testRepo(t)
@@ -217,7 +248,7 @@ func TestPullRequestsDialogAndFallback(t *testing.T) {
 		Language: "en",
 		Host:     envHost(Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")),
 		PRClientFactory: func(r hosting.RepoRef) hosting.Client {
-			client.repo = r
+			client.setRepo(r)
 			return client
 		},
 		OpenURL: func(u string) { openedURLs = append(openedURLs, u) },
@@ -246,7 +277,7 @@ func TestPullRequestsDialogAndFallback(t *testing.T) {
 	app.WaitFor("id:pr-row-18", time.Second)
 
 	// CLI unavailable fallback opens ComparePRURL in browser.
-	client.createErr = hosting.ErrCLIUnavailable
+	client.setCreateErr(hosting.ErrCLIUnavailable)
 	app.Press("id:pr-create-toggle")
 	app.WaitFor("id:pr-create-title", time.Second)
 	app.Type("id:pr-create-title", "Fallback PR")

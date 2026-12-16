@@ -244,7 +244,7 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 		ShowOutput:  true,
 	}
 
-	var openedURLs []string
+	var urls urlRecorder
 	startedSlow := make(chan struct{}, 1)
 	s := &settings{
 		systemLanguage:  "en-US",
@@ -255,10 +255,7 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 			selectedIndex: 0,
 		},
 		customCmds: []customcmd.Command{greetCmd, urlCmd, slowCmd},
-		openURL: func(u string) error {
-			openedURLs = append(openedURLs, u)
-			return nil
-		},
+		openURL:    urls.open,
 		runCustomCmd: func(ctx context.Context, cmd customcmd.Command, cmdCtx customcmd.Context, opts customcmd.RunOptions) (customcmd.Result, error) {
 			if cmd.Action == customcmd.ActionURL {
 				return customcmd.Run(ctx, cmd, cmdCtx, opts)
@@ -317,6 +314,14 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 	})
 	app.WaitFor("id:customcmd-output-dialog >> text:Hello Onegit on main", time.Second)
 	app.WaitFor("id:customcmd-output-dialog >> text:Finished (exit code 0)", time.Second)
+	// Window updates from background work, such as the Git view reloading
+	// after the command, keep the button a press may be landing on.
+	closeID := app.Find("id:customcmd-output-dialog >> id:close").ID
+	s.invalidate()
+	app.Settle()
+	if id := app.Find("id:customcmd-output-dialog >> id:close").ID; id != closeID {
+		t.Fatalf("window update rebuilt the output dialog's Close button: view %d became %d", closeID, id)
+	}
 	app.Press("id:customcmd-output-dialog >> id:close")
 	if s.customCmdOutput.open {
 		t.Fatal("output dialog did not close")
@@ -324,9 +329,9 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 
 	// 2. Run URL custom command via Command Palette activation.
 	s.activateCommand("customcmd/open-docs")
-	waitFor(t, app, func() bool { return len(openedURLs) == 1 })
-	if openedURLs[0] != "https://example.com/main" {
-		t.Fatalf("opened URL = %q, want https://example.com/main", openedURLs[0])
+	waitFor(t, app, func() bool { return len(urls.opened()) == 1 })
+	if got := urls.opened()[0]; got != "https://example.com/main" {
+		t.Fatalf("opened URL = %q, want https://example.com/main", got)
 	}
 
 	// 3. Cancel a running command from the output dialog.
@@ -500,8 +505,8 @@ func TestGitViewCustomCommandsContextHook(t *testing.T) {
 		Script: "https://example.com/blob/${branch}/${file}",
 	}
 
-	var gotCtx customcmd.Context
-	var openedURLs []string
+	var lastCtx locked[customcmd.Context]
+	var urls urlRecorder
 	s := &settings{
 		systemLanguage:  "en-US",
 		selectedProject: &projectNode{Path: repo, Repository: true},
@@ -511,12 +516,9 @@ func TestGitViewCustomCommandsContextHook(t *testing.T) {
 			selectedIndex: 0,
 		},
 		customCmds: []customcmd.Command{commitCmd, refCmd, branchCmd, disabledBranchCmd, fileURLCmd},
-		openURL: func(u string) error {
-			openedURLs = append(openedURLs, u)
-			return nil
-		},
+		openURL:    urls.open,
 		runCustomCmd: func(ctx context.Context, cmd customcmd.Command, cmdCtx customcmd.Context, opts customcmd.RunOptions) (customcmd.Result, error) {
-			gotCtx = cmdCtx
+			lastCtx.set(cmdCtx)
 			if cmd.Action == customcmd.ActionURL {
 				return customcmd.Run(ctx, cmd, cmdCtx, opts)
 			}
@@ -562,6 +564,7 @@ func TestGitViewCustomCommandsContextHook(t *testing.T) {
 	waitFor(t, app, func() bool {
 		return !s.customCmdOutput.running && strings.Contains(s.customCmdOutput.output, "commit 0123456 --name-only")
 	})
+	gotCtx := lastCtx.get()
 	if gotCtx.RepoPath != repo || gotCtx.WorktreePath != repo || gotCtx.Branch != "feature" ||
 		gotCtx.SHA != "0123456789abcdef0123456789abcdef01234567" || gotCtx.ShortSHA != "0123456" || gotCtx.RefName != "feature" {
 		t.Fatalf("preserved commit context mismatch: %+v", gotCtx)
@@ -574,11 +577,11 @@ func TestGitViewCustomCommandsContextHook(t *testing.T) {
 		FilePath:      "cmd/app.go",
 		SelectedFiles: []string{"cmd/app.go", "README.md"},
 	})
-	waitFor(t, app, func() bool { return len(openedURLs) == 1 })
-	if openedURLs[0] != "https://example.com/blob/main/cmd/app.go" {
-		t.Fatalf("opened file URL = %q", openedURLs[0])
+	waitFor(t, app, func() bool { return len(urls.opened()) == 1 })
+	if got := urls.opened()[0]; got != "https://example.com/blob/main/cmd/app.go" {
+		t.Fatalf("opened file URL = %q", got)
 	}
-	if gotCtx.FilePath != "cmd/app.go" || len(gotCtx.SelectedFiles) != 2 {
+	if gotCtx := lastCtx.get(); gotCtx.FilePath != "cmd/app.go" || len(gotCtx.SelectedFiles) != 2 {
 		t.Fatalf("file context mismatch: %+v", gotCtx)
 	}
 }
