@@ -24,6 +24,7 @@ Onegit is a single Go module, `github.com/nsgo-dev/nsgo-onegit`, at the reposito
 | `gitview/gitlfs/` | Git LFS detection, tracked patterns, file status, locks and sync |
 | `gitview/gitstats/` | Streaming `git log` repository statistics and benchmark runner |
 | `gitview/hosting/` | Remote URL parsing, PR/MR CLI client with web fallback and issue link rules |
+| `docs/public/` | User guides in English and Chinese, published at [nsgo.dev/onegit/docs](https://nsgo.dev/onegit/docs/) from `main` |
 
 ## Boundaries
 
@@ -60,7 +61,7 @@ Persistent files live in `~/.onegit/` (also NSGo's data directory): `config.yaml
 
 ## Verification
 
-`go tool nsgo test` and `go test ./...` cover persistence, scanning, manual repositories, tracking badges, groups, icons, Quick Launch, external tools, custom commands, worktree switching and the Git view. Tests run headlessly with temporary Git repositories, `nsgotest` and injected CLIs, launchers and pickers, never touching `~/.onegit/` or opening native windows.
+Tests run headlessly against temporary Git repositories with `nsgotest` and injected CLIs, launchers and pickers, never touching `~/.onegit/` or opening native windows. They cover the app's persistence, sidebar, Quick Launch, tools and worktree switching, and the Git view.
 
 Manual review is still required for native file, directory, icon and save pickers, visual layout across screens, packaging and the app icon on each platform.
 
@@ -69,5 +70,5 @@ Manual review is still required for native file, directory, icon and save picker
 | Document | When to read |
 | --- | --- |
 | [Project discovery](docs/architecture/project-discovery.md) | Changing scanning, manual repositories, tracking counts, sidebar groups, icons or Quick Launch |
-| [Repository page](docs/architecture/repository-page.md) | Changing worktree switching, title bar layout, launchers, external tools or custom commands |
-| [Git view](docs/architecture/git-view.md) | Changing `gitview` or embedding it in another app |
+| [Repository page](docs/architecture/repository-page.md) | Changing worktree switching, the title bar, launchers, external tools or Custom Commands |
+| [Git view](docs/architecture/git-view.md) | Changing `gitview`, its embedding contract or its repository host |

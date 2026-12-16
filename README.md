@@ -10,6 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://nsgo.dev/onegit/"><img alt="Website" src="https://img.shields.io/badge/Website-nsgo.dev%2Fonegit-0969da"></a>
+  <a href="https://nsgo.dev/onegit/docs/"><img alt="Docs" src="https://img.shields.io/badge/Docs-nsgo.dev%2Fonegit%2Fdocs-0969da"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
   <a href="https://oneo.me"><img alt="Blog" src="https://img.shields.io/badge/Blog-oneo.me-0969da"></a>
   <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
@@ -35,14 +41,16 @@
 
 ## Run
 
-Onegit is not released yet. Build it from source as described in [Development](#development). Git must be on `PATH` at runtime.
+Onegit has no downloadable release yet. Versions are tagged, but no installers are published, so build it from source as described in [Development](#development). Git must be on `PATH` at runtime.
 
 ## Getting started
 
 1. Open Settings with `⌘,` to pick a parent directory, or click `+` in the sidebar to add, clone or initialize a repository.
 2. Wait for the background scan to populate the sidebar, or press `⌘P` for Quick Launch.
 3. Select a project; to switch to another worktree in place, double-click a branch checked out there (marked with a folder in the graph).
-4. Use `⌘1` for Current changes, `⌘2` for All commits, or the title bar for sync, Activity Log and Repository Tools.
+4. Use `⌘1` for Current changes, `⌘2` for All commits, or the title bar for sync and the Repository Actions menu.
+
+The [user guide](https://nsgo.dev/onegit/docs/) covers every feature, shortcut and setting.
 
 ## Development
 
@@ -69,7 +77,7 @@ GOWORK=off go tool nsgo build apps/onegit
 
 Tests are headless and never open windows or native dialogs. The directory, icon and save pickers, the look of each screen, packaging and the app icon need manual review.
 
-`go tool nsgo build apps/onegit` makes every target [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. Installers land in `apps/onegit/dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages. Windows installers need NSIS (`brew install makensis`).
+`go tool nsgo build apps/onegit` makes every target [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. Installers land in `apps/onegit/dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for working rules. Release history lives on [GitHub Releases](https://github.com/nsgo-dev/nsgo-onegit/releases); unreleased change notes live in [changelog.d/](changelog.d/README.md).
 

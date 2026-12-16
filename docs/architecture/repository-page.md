@@ -1,46 +1,46 @@
 # Repository page
 
-The repository page displays the selected project. Rather than adding a second strip, Onegit embeds controls in the window's title bar: project name on the left, the Git sync pill in the middle, and launchers plus view utilities on the right. The [Git view](git-view.md) fills the content area below. Onegit owns title-bar layout, external integrations and active worktree selection; the view owns its toolbar, utilities and everything below.
+The repository page displays the selected project. Rather than adding a second strip, Onegit embeds controls in the window's title bar: project name on the left, the Git view's sync pill in the middle, and launchers plus the view's utilities on the right. The [Git view](git-view.md) fills the content area below. Onegit owns title-bar layout, external integrations and active worktree selection; the view owns its toolbar, utilities and everything below.
 
 ## Worktrees
 
-Onegit reads every worktree Git reports for the repository, including worktrees outside the parent directory. The Git view marks branches checked out in a worktree with a folder in the commit graph rather than listing worktrees.
+Onegit reads every worktree Git reports for the repository, including worktrees outside the parent directory, and lets the Git view mark them in the commit graph rather than listing them.
 
-Double-clicking a branch checked out in another worktree, or choosing Open Worktree from its menu, switches the view to that path in place without running `git checkout`. Adding or deleting a worktree rereads the list while keeping the current selection when still valid. Switching projects or worktrees, or closing the window, discards in-flight reads.
+- Opening another worktree from the view switches the page to that path in place; Onegit never runs `git checkout` to get there.
+- Adding or deleting a worktree rereads the list while keeping the current selection when still valid.
+- Switching projects or worktrees, or closing the window, discards in-flight reads.
 
-## Title bar actions
+## Title bar
 
-The center section hosts the view's segmented sync pill (`Fetch`, `Pull`, `Push`, `Stash` with ahead/behind badges), which collapses to compact icon-only segments below the narrow-window threshold while keeping tooltips. Left truncates first so center and right controls never clip.
+Left truncates first so the sync pill and right-hand controls never clip; below a narrow-window threshold the pill collapses to icons while keeping its tooltips.
 
-The right section combines Onegit's launchers with the view's utilities:
-
-- Launchers open the active worktree in the file manager, terminal, editor, hosting page (when detected) or enabled repository-scoped Custom Commands. Startup detects installed tools off-engine; Settings chooses or hides the terminal and editor.
-- View utilities show a contextual Activity indicator whenever a Git command is running or the latest command failed, next to the unified Repository Actions menu (Activity Log, Repository Tools and Repository Settings).
+- Launchers open the active worktree in the file manager, terminal, editor, hosting page (when detected) or repository-scoped Custom Commands. Installed tools are detected off-engine at startup; Settings chooses or hides the terminal and editor.
+- The view's utilities add the Activity indicator and the Repository Actions menu.
 - Launcher failures surface as toasts.
 
 ## External diff and merge tools
 
-Settings → Tools configures optional external diff and 3-way merge tools via `apps/onegit/internal/exttools`:
+`apps/onegit/internal/exttools` holds Fork-aligned presets plus a custom command template, selected in Settings → Tools and saved in `config.yaml`.
 
-- Startup detects installed diff and merge tools off-engine alongside a custom command template option, saving selections in `config.yaml`.
-- Wired into `gitview` diff and merge hooks, Onegit stages isolated temporary files off-engine, launches the tool, cleans up temporary files on exit, and reloads the view and sidebar tracking count after a merge completes. Missing configuration shows a guidance toast.
+- Onegit stages isolated temporary files off-engine for the view's diff and merge hooks and removes them when the tool exits.
+- A merge tool writes straight into the conflicted worktree file; Onegit then reloads the view and the sidebar tracking count.
+- Missing configuration shows a toast pointing to Settings instead of failing silently.
 
 ## Custom commands
 
-Custom commands persist atomically in `~/.onegit/custom_commands.yaml` via `apps/onegit/internal/customcmd` and are managed in Settings → Custom Commands, including starter templates and off-engine Fork JSON import.
+`apps/onegit/internal/customcmd` owns the model, persistence in `custom_commands.yaml`, the Fork JSON importer, placeholder expansion and the runner.
 
-- Repository-scoped commands run from the title bar menu or Quick Launch; target-scoped commands (commit, ref, branch, tag, stash, file) inject into `gitview` context menus with full target context.
-- Commands declaring dynamic inputs open a prompt dialog before running; shell commands with output capture stream stdout and stderr into a modal dialog with exit status and cancellation. Running commands cancel on window close.
+- Repository-scoped commands run from the title bar, sidebar menus, the Repository Actions menu and Quick Launch; target-scoped commands reach the view's context menus through its `CustomCommands` hook with the target's context.
+- Expansion quotes values for the chosen shell or encodes them for URLs, so repository data cannot inject commands.
+- The runner strips inherited `GIT_*` and `ONEGIT_*` variables before adding fresh `ONEGIT_*` ones; running commands cancel on window close.
 
 ## Host hooks and view coordination
 
-- **`OpenRepository`** lets `gitview` actions such as Open Submodule switch directly to another repository, selecting an existing sidebar entry or validating and adding it to manual projects off-engine.
-- **`OpenURL`**, **`OpenFile`**, **`RevealFile`**, **`OpenInEditor`** and **`OpenInTerminal`** route platform and external tool actions through Onegit so tests can inject stubs without touching the OS.
-- View updates invalidate the title bar (such as hosting and activity state). Completed writes trigger `OnWrite`, which reloads worktrees on worktree operations and refreshes the active project's sidebar tracking count.
-- Persisted `gitview.State` saves inside `state.yaml` via `OnState`; commit author avatars cache in `~/.onegit/avatars/`.
+- **`OpenRepository`** lets view actions such as Open Submodule select an existing sidebar entry, or validate and add the path to manual projects off-engine.
+- **`OpenURL`**, **`OpenFile`**, **`RevealFile`**, **`OpenInEditor`** and **`OpenInTerminal`** route platform and tool actions through Onegit so tests can inject stubs without touching the OS.
+- View updates invalidate the title bar. `OnWrite` reloads worktrees after worktree operations and refreshes the active project's sidebar tracking count.
+- `gitview.State` persists inside `state.yaml` via `OnState`; author avatars cache in `~/.onegit/avatars/`.
 
 ## Selection defaults
 
-Onegit remembers the last selected project and the last worktree per project in `state.yaml`. When a saved choice is missing or invalid, Onegit falls back to the first available project in sidebar order (ignoring collapse) and the first worktree Git lists.
-
-The view opens on Current changes when the worktree is dirty, otherwise All commits. When no project can be selected, the content area stays blank.
+Onegit remembers the last selected project and the last worktree per project. When a saved choice is missing or invalid, it falls back to the first available project in sidebar order (ignoring collapse) and the first worktree Git lists. When no project can be selected, the content area stays blank.
