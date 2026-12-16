@@ -130,8 +130,18 @@ func TestGitLFSDialogAndFileLockMenus(t *testing.T) {
 	app.WaitFor("id:lfs-dialog", time.Second)
 	wait(func() bool { return v.lfs.open && !v.lfs.loading && len(v.lfs.patterns) == 1 })
 
+	// Window updates from background work keep the field and button a
+	// keystroke or press may be landing on.
+	inputID, trackID := app.Find("id:lfs-pattern-input").ID, app.Find("id:lfs-track-btn").ID
+	v.invalidate()
+	app.Settle()
+	if in, tr := app.Find("id:lfs-pattern-input").ID, app.Find("id:lfs-track-btn").ID; in != inputID || tr != trackID {
+		t.Fatalf("window update rebuilt the LFS pattern row: input %d became %d, Track %d became %d", inputID, in, trackID, tr)
+	}
+
 	// Track a new pattern "*.psd".
 	app.Type("id:lfs-pattern-input", "*.psd")
+	wait(func() bool { return v.lfs.newPattern == "*.psd" && app.Enabled("id:lfs-track-btn") })
 	app.Press("id:lfs-track-btn")
 	wait(func() bool { return ready() && !v.lfs.loading && slices.Contains(v.lfs.patterns, "*.psd") })
 
