@@ -36,9 +36,9 @@ func TestViewGroupMenus(t *testing.T) {
 	wait(func() bool { return ready() && v.tracking.Branch == "main" })
 
 	// The Branches heading creates a branch at the checked out commit and
-	// offers the stale branches.
+	// offers the stale branches and worktree upkeep.
 	app.RightClick("id:group-branches")
-	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…", "Initialize Git Flow…", "Expand All Folders", "Collapse All Folders", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…", "Add Worktree…", "Prune Worktrees", "Initialize Git Flow…", "Expand All Folders", "Collapse All Folders", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
 		t.Fatalf("branches menu %q", got)
 	}
 	app.ChoosePopup("New Branch…")

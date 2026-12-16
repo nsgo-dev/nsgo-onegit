@@ -153,6 +153,9 @@ func (v *View) refMenu(cx *core.Scope, t refTarget, n *refNode) []core.MenuItem 
 				g.item(v.text("ref_worktree"), !can, func() { v.openRefAction(OpWorktree, t) })
 			}
 		}
+		if w, ok := v.otherWorktree(t.name); ok {
+			v.worktreeMenu(cx, g, w)
+		}
 		// 2. Sync (Fast-Forward when behind, Pull, Push).
 		g.group()
 		if n != nil {
@@ -520,6 +523,15 @@ func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 	g.group()
 	// 7-10. Commit actions.
 	g.item(v.text("ref_checkout_commit"), !can || head, func() { v.openRefAction(opCheckout, t) })
+	// Another worktree with its HEAD detached here has no pill to open it from.
+	for _, w := range v.repo.checkouts {
+		if w.Branch == "" && w.Head == commit.Hash && !samePath(v.git.os(), w.Path, v.path) {
+			if v.opts.OpenWorktree != nil {
+				g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": v.worktreeName(w.Path)}), false, func() { v.opts.OpenWorktree(w.Path) })
+			}
+			v.worktreeMenu(cx, g, w)
+		}
+	}
 	g.item(v.text("ref_cherry_pick"), !can || head, func() { v.openCherryPick(commit) })
 	g.item(v.text("ref_revert"), !can, func() { v.openRevert(commit) })
 	g.item(v.text("ref_save_patch"), !can, func() { v.saveCommitPatch(commit) })
@@ -768,12 +780,8 @@ func (v *View) otherCheckout(t refTarget) string {
 	if t.group != "branches" {
 		return ""
 	}
-	for _, c := range v.repo.checkouts {
-		if c.Branch == t.name && !samePath(v.git.os(), c.Path, v.path) {
-			return c.Path
-		}
-	}
-	return ""
+	c, _ := v.otherWorktree(t.name)
+	return c.Path
 }
 
 // switchBranch checks out a local branch in the worktree.

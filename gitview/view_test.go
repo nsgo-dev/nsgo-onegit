@@ -577,8 +577,9 @@ func TestViewBranchMenu(t *testing.T) {
 	}
 
 	// A branch another worktree has checked out leaves out what cannot
-	// apply to it, and shows Fast-Forward only once its upstream moves on.
-	want := []string{"Push to 'origin'…", "-", "Merge into '123'…", "Rebase '123' on 'main'…",
+	// apply to it, leads to that worktree, and shows Fast-Forward only once
+	// its upstream moves on.
+	want := []string{"Worktree 'mine'", "-", "Push to 'origin'…", "-", "Merge into '123'…", "Rebase '123' on 'main'…",
 		"Interactively Rebase '123' onto 'main'…", "-", "New Branch…", "New Tag…", "-",
 		"Tracking", "Rename…", "Pin Reference", "Filter Commits by This Ref", "-", "Copy Branch Name"}
 	if got := menu("main"); !slices.Equal(got, want) {
@@ -631,10 +632,10 @@ func TestViewBranchMenu(t *testing.T) {
 	wait(func() bool { return ready() && hasRef(v.repo.refTrees.branches, "feature-2") })
 }
 
-// The refs pane lists the repository's worktrees between its entries and the
-// branches once it has more than one; double-clicking another opens it
-// through OpenWorktree.
-func TestViewListsWorktrees(t *testing.T) {
+// The commit graph marks the branches worktrees have checked out with a
+// folder instead of listing worktrees in the refs pane, and their rows and
+// menus open the other worktrees through OpenWorktree.
+func TestViewMarksWorktreeBranches(t *testing.T) {
 	// The view shows a path as Git lists it.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -643,32 +644,72 @@ func TestViewListsWorktrees(t *testing.T) {
 	repo := filepath.Join(root, "demo")
 	git(t, root, "init", "-q", "-b", "main", repo)
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, repo, "branch", "plain")
+	other, detached := filepath.Join(root, "demo-topic"), filepath.Join(root, "demo-detached")
+	git(t, repo, "worktree", "add", "-q", "-b", "topic", other)
+	git(t, other, "commit", "-q", "--allow-empty", "-m", "topic work")
+	git(t, repo, "worktree", "add", "-q", "--detach", detached, "topic")
+	git(t, repo, "branch", "spare", "topic")
 
 	var opened string
-	v, app, wait := startView(t, Options{OpenWorktree: func(path string) { opened = path }})
+	v, app, wait := startView(t, Options{Language: "en", OpenWorktree: func(path string) { opened = path }})
 	v.SetPath(repo)
-	wait(func() bool { return !v.Loading() && len(v.repo.checkouts) == 1 })
+	wait(func() bool { return !v.Loading() && len(v.repo.checkouts) == 3 && len(v.repo.commits) == 2 })
+	app.Press("id:all-commits")
+	app.WaitFor("id:history >> id:commit-ref-pill-branches/topic", time.Second)
 	if app.Exists("id:group-worktrees") {
-		t.Fatal("the only worktree listed")
+		t.Fatal("the refs pane lists worktrees")
+	}
+	for branch, want := range map[string]bool{"main": true, "topic": true, "plain": false, "spare": false} {
+		if got := app.Exists("id:history >> id:commit-ref-pill-branches/" + branch + " >> id:worktree-mark"); got != want {
+			t.Fatalf("%s pill worktree mark = %v, want %v:\n%s", branch, got, want, app.Dump())
+		}
 	}
 
-	other := filepath.Join(root, "demo-topic")
-	git(t, repo, "worktree", "add", "-q", "-b", "topic", other)
-	v.Reload()
-	wait(func() bool { return !v.Loading() && len(v.repo.checkouts) == 2 })
-	group := app.WaitFor("id:group-worktrees", time.Second)
-	all, branches := app.Find("id:all-commits"), app.Find("id:group-branches")
-	if group.Bounds().Origin.Y <= all.Bounds().Origin.Y || group.Bounds().Origin.Y >= branches.Bounds().Origin.Y {
-		t.Fatalf("worktrees group out of place:\n%s", app.Dump())
-	}
-	app.Press("id:ref-worktrees/" + repo)
-	app.Press("id:ref-worktrees/" + repo)
-	if opened != "" {
-		t.Fatalf("the shown worktree opened %q", opened)
-	}
-	app.Press("id:ref-worktrees/" + other)
-	app.Press("id:ref-worktrees/" + other)
-	if filepath.Base(opened) != "demo-topic" {
+	app.Press("id:ref-branches/topic")
+	app.Press("id:ref-branches/topic")
+	if opened != other {
 		t.Fatalf("opened %q", opened)
+	}
+	app.RightClick("id:history >> id:commit-ref-pill-branches/topic")
+	if _, ok := popupItem(app.PopupMenu, "Worktree 'demo-topic'", "Remove Worktree…"); !ok {
+		t.Fatalf("topic pill menu: %v", menuLabels(app))
+	}
+	app.ClosePopup()
+	app.RightClick("id:ref-branches/main")
+	if _, ok := popupItem(app.PopupMenu, "Worktree 'demo'"); ok {
+		t.Fatalf("the shown worktree's branch has a worktree submenu: %v", menuLabels(app))
+	}
+	app.ClosePopup()
+
+	// Marks follow a worktree switching to a branch at the same commit,
+	// which leaves the history as read.
+	git(t, other, "switch", "-q", "spare")
+	v.Reload()
+	wait(func() bool { return !v.Loading() && v.checkedOut("spare") })
+	mark := func(branch string) bool {
+		return app.Exists("id:history >> id:commit-ref-pill-branches/" + branch + " >> id:worktree-mark")
+	}
+	if !mark("spare") || mark("topic") {
+		t.Fatalf("marks after switching: spare %v, topic %v", mark("spare"), mark("topic"))
+	}
+	git(t, other, "switch", "-q", "topic")
+	v.Reload()
+	wait(func() bool { return !v.Loading() && v.checkedOut("topic") })
+
+	// A worktree detached at a commit opens from that commit's menu.
+	opened = ""
+	app.RightClick(commitRow("topic work"))
+	app.ChoosePopup("Open 'demo-detached' Worktree")
+	if opened != detached {
+		t.Fatalf("opened %q", opened)
+	}
+	app.RightClick(commitRow("topic work"))
+	app.ChoosePopup("Worktree 'demo-detached'", "Remove Worktree…")
+	app.WaitFor("id:worktree-remove-dialog", time.Second)
+	app.Press("id:worktree-remove-dialog >> id:confirm")
+	wait(func() bool { return !v.Loading() && v.syncingOp() == "" && len(v.repo.checkouts) == 2 })
+	if _, err := os.Stat(detached); !os.IsNotExist(err) {
+		t.Fatalf("detached worktree still there: %v", err)
 	}
 }

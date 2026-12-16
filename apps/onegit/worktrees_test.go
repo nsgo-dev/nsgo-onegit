@@ -143,8 +143,8 @@ func TestWorktreesReloadAfterAdding(t *testing.T) {
 	}
 }
 
-// The title bar keeps the project's name, and the refs pane lists the
-// worktrees, where double-clicking one switches the page to it in place.
+// The title bar keeps the project's name, and double-clicking a branch
+// another worktree has checked out switches the page to it in place.
 func TestProjectWorktreeContent(t *testing.T) {
 	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
@@ -175,17 +175,10 @@ func TestProjectWorktreeContent(t *testing.T) {
 	app := show(t, s, func(cx *core.Scope) core.Node {
 		return core.View{Style: core.Style{Width: core.Pt(1000), Height: core.Pt(700)}, Children: []core.Node{s.repositoryTitle(cx), s.repositoryPage(cx)}}
 	})
-	group := app.WaitFor("id:group-worktrees", time.Second).Bounds()
-	// The title bar keeps the project's name; the worktrees list below.
-	if len(app.Query("text:/^repo$/")) != 2 {
+	target := "id:ref-branches/feature"
+	app.WaitFor(target, time.Second)
+	if len(app.Query("text:/^repo$/")) != 1 {
 		t.Fatalf("names: %v", app.Texts())
-	}
-	if changes := app.Find("id:current-changes").Bounds(); group.Origin.Y < changes.Origin.Y {
-		t.Fatal("worktrees above the changes")
-	}
-	target := "id:ref-worktrees/" + feature
-	if !app.Exists(target) {
-		target = "id:ref-worktrees/" + filepath.ToSlash(feature)
 	}
 	app.Press(target)
 	app.Press(target)

@@ -591,6 +591,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		refs           string
 		column         int
 		bisect         string
+		worktrees      string
 	}
 	at := func() Commit {
 		v.track()
@@ -605,7 +606,15 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		} else if v.repo.bisect.Good[c.Hash] {
 			bisect = "good"
 		}
-		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column, bisect: bisect}
+		// Which branches here a worktree has checked out decides their marks.
+		var worktrees []string
+		for _, ref := range c.Refs {
+			if branch := strings.TrimPrefix(ref, "HEAD -> "); v.checkedOut(branch) {
+				worktrees = append(worktrees, branch)
+			}
+		}
+		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column, bisect: bisect,
+			worktrees: strings.Join(worktrees, "\n")}
 	})
 	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
@@ -690,25 +699,36 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 // graph's column, leaving out remotes' HEAD aliases. A branch takes that
 // column's color for its border and tint, as Fork colors its labels, and a
 // tag takes Fork's tag hue. The checkout's refs are bold: its branch or
-// detached HEAD, the branch's upstream, and tags at its commit. A remote
-// branch carries the mark of its remote's host.
+// detached HEAD, the branch's upstream, and tags at its commit. A local
+// branch a worktree has checked out, the shown one's included, carries a
+// folder, and a remote branch the mark of its remote's host.
 func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column int) []core.Node {
 	colors := ui.ColorsOf(cx)
 	head := slices.ContainsFunc(refs, isHeadRef)
 	var pills []core.Node
 	for _, ref := range refs {
-		icon, name, current, tag := lucide.GitBranch, ref, ref == upstream, false
+		icon, name, current, tag, worktree := lucide.GitBranch, ref, ref == upstream, false, false
 		switch {
 		case strings.HasPrefix(ref, "tag: "):
 			icon, name, current, tag = lucide.Tag, strings.TrimPrefix(ref, "tag: "), head, true
 		case isHeadRef(ref):
 			icon, name, current = lucide.CircleDot, strings.TrimPrefix(ref, "HEAD -> "), true
+			worktree = ref != "HEAD"
 		case strings.HasSuffix(ref, "/HEAD"):
 			continue
 		default:
 			if remote := refRemote(v.repo.github, ref); remote != "" {
 				icon = remoteIcon(v.repo.github, remote)
+			} else {
+				worktree = v.checkedOut(ref)
 			}
+		}
+		if worktree {
+			icon = lucide.FolderGit2
+		}
+		mark := ui.Icon(icon, 11, colors.Text).(core.Icon)
+		if worktree {
+			mark.TestID = "worktree-mark"
 		}
 		weight := ui.Regular
 		if current {
@@ -726,7 +746,7 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 				}
 				return core.Style{BorderColor: border, Background: background}
 			},
-			Children: []core.Node{ui.Icon(icon, 11, colors.Text), label},
+			Children: []core.Node{mark, label},
 		}
 		// Attach ref context menu directly to each ref pill (branch, remote branch, or tag).
 		if ref != "HEAD" {

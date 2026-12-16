@@ -41,7 +41,7 @@ Onegit is not released yet. Build it from source as described in [Development](#
 
 1. Open Settings with `⌘,` to pick a parent directory, or click `+` in the sidebar to add, clone or initialize a repository.
 2. Wait for the background scan to populate the sidebar, or press `⌘P` for Quick Launch.
-3. Select a project; with several worktrees, double-click one under Worktrees to switch to it in place.
+3. Select a project; to switch to another worktree in place, double-click a branch checked out there (marked with a folder in the graph).
 4. Use `⌘1` for Current changes, `⌘2` for All commits, or the title bar for sync, Activity Log and Repository Tools.
 
 ## Development

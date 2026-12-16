@@ -50,8 +50,8 @@ func (v *View) selectedOrHeadTarget() (refTarget, bool) {
 }
 
 // branchGroupMenu is the Branches heading's menu: a new branch at the
-// checked out commit, stale local branches, bulk actions, folder expand/collapse
-// and sort order.
+// checked out commit, stale local branches, bulk actions, adding and pruning
+// worktrees, folder expand/collapse and sort order.
 func (v *View) branchGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
@@ -59,6 +59,13 @@ func (v *View) branchGroupMenu() []core.MenuItem {
 	g.item(v.text("ref_select_stale"), !v.available(), v.openStaleBranches)
 	g.item(v.text("bulk_push_branches"), !v.canSync(), func() { v.openBulk(bulkPushBranches) })
 	g.item(v.text("bulk_delete_branches"), !v.canSync(), func() { v.openBulk(bulkDeleteBranches) })
+	g.group()
+	g.item(v.text("worktree_add_menu"), !v.canSync() || !hasHead, func() { v.openRefAction(OpWorktree, t) })
+	g.item(v.text("worktree_prune"), !v.canSync(), func() {
+		v.run(OpWorktree, v.text("worktree_prune_failed"), func(git Git, p string) error {
+			return git.PruneWorktrees(p)
+		})
+	})
 	g.group()
 	gfLabel := v.text("gitflow_menu")
 	if !v.repo.gitFlowInit {

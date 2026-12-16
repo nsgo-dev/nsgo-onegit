@@ -6,7 +6,7 @@ import (
 )
 
 // projectOverview holds the selected repository's worktrees and the one the
-// page shows, which the Git view's Worktrees group switches.
+// page shows, which the Git view's OpenWorktree switches.
 type projectOverview struct {
 	Worktrees     []worktree
 	SelectedPath  string

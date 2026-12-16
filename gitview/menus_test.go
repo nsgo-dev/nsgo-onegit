@@ -303,37 +303,36 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 	}
 	app.ClosePopup()
 
-	// B2: Worktrees heading & row menus (Lock/Unlock, Open in Terminal/Editor, Copy).
-	app.RightClick("id:group-worktrees")
+	// B2: the Branches heading adds and prunes worktrees, and a branch
+	// another worktree has checked out carries its menu (Lock/Unlock, Open
+	// in Terminal/Editor).
+	app.RightClick("id:group-branches")
 	for _, want := range []string{"Add Worktree…", "Prune Worktrees"} {
 		if _, ok := popupItem(app.PopupMenu, want); !ok {
-			t.Fatalf("worktrees group menu missing %q: %v", want, menuLabels(app))
+			t.Fatalf("branches group menu missing %q: %v", want, menuLabels(app))
 		}
 	}
 	app.ClosePopup()
 
-	wtClean, _ := filepath.EvalSymlinks(wtDir)
-	if wtClean == "" {
-		wtClean = wtDir
-	}
 	var linkedPath string
 	for _, c := range v.repo.checkouts {
 		if c.Branch == "wt-branch" {
 			linkedPath = c.Path
 		}
 	}
-	app.RightClick("id:ref-worktrees/" + linkedPath)
-	app.ChoosePopup("Open in Terminal")
+	worktreeMenu := "Worktree '" + filepath.Base(linkedPath) + "'"
+	app.RightClick("id:ref-branches/wt-branch")
+	app.ChoosePopup(worktreeMenu, "Open in Terminal")
 	if got := await(t, terminalOpened); filepath.Clean(got) != filepath.Clean(linkedPath) {
 		t.Fatalf("terminal opened %q, want %q", got, linkedPath)
 	}
-	app.RightClick("id:ref-worktrees/" + linkedPath)
-	app.ChoosePopup("Open in External Editor")
+	app.RightClick("id:ref-branches/wt-branch")
+	app.ChoosePopup(worktreeMenu, "Open in External Editor")
 	if got := await(t, editorOpened); filepath.Clean(got) != filepath.Clean(linkedPath) {
 		t.Fatalf("editor opened %q, want %q", got, linkedPath)
 	}
-	app.RightClick("id:ref-worktrees/" + linkedPath)
-	app.ChoosePopup("Lock Worktree")
+	app.RightClick("id:ref-branches/wt-branch")
+	app.ChoosePopup(worktreeMenu, "Lock Worktree")
 	wait(func() bool {
 		if !ready() {
 			return false
@@ -345,11 +344,11 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 		}
 		return false
 	})
-	app.RightClick("id:ref-worktrees/" + linkedPath)
-	if _, ok := popupItem(app.PopupMenu, "Unlock Worktree"); !ok {
+	app.RightClick("id:ref-branches/wt-branch")
+	if _, ok := popupItem(app.PopupMenu, worktreeMenu, "Unlock Worktree"); !ok {
 		t.Fatalf("locked worktree missing Unlock Worktree: %v", menuLabels(app))
 	}
-	app.ChoosePopup("Unlock Worktree")
+	app.ChoosePopup(worktreeMenu, "Unlock Worktree")
 	wait(func() bool {
 		if !ready() {
 			return false

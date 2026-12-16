@@ -68,7 +68,6 @@ var english = map[string]string{
 	"pinned_refs":                "Pinned",
 	"ref_pin":                    "Pin Reference",
 	"ref_unpin":                  "Unpin Reference",
-	"worktrees":                  "Worktrees",
 	"branches":                   "Branches",
 	"remote_branches":            "Remote branches",
 	"tags":                       "Tags",
@@ -784,6 +783,7 @@ var english = map[string]string{
 	"worktree_remove_confirm": "Remove Worktree",
 	"worktree_remove_failed":  "Removing worktree failed",
 	"copy_worktree_path":      "Copy Worktree Path",
+	"worktree_submenu":        "Worktree '{Worktree}'",
 
 	"open_in_terminal":                "Open in Terminal",
 	"open_in_editor":                  "Open in External Editor",
@@ -886,7 +886,6 @@ var chinese = map[string]string{
 	"pinned_refs":                "已固定",
 	"ref_pin":                    "固定引用",
 	"ref_unpin":                  "取消固定",
-	"worktrees":                  "工作树",
 	"branches":                   "分支",
 	"remote_branches":            "远程分支",
 	"tags":                       "标签",
@@ -1599,6 +1598,7 @@ var chinese = map[string]string{
 	"worktree_remove_confirm": "移除工作树",
 	"worktree_remove_failed":  "移除工作树失败",
 	"copy_worktree_path":      "复制工作树路径",
+	"worktree_submenu":        "工作树“{Worktree}”",
 
 	"open_in_terminal":                "在终端中打开",
 	"open_in_editor":                  "在外部编辑器中打开",

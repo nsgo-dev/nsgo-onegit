@@ -37,7 +37,7 @@ Onegit is a single Go module, `github.com/nsgo-dev/nsgo-onegit`, at the reposito
 - Git and CLI calls run off the engine goroutine with a clean Git environment. Results return through `Scope.Post` and drop if the active project or worktree changed meanwhile.
 - The sidebar merges the scanned parent directory tree with manually added repositories, excluding removed projects, without inferring links to worktrees outside the parent directory.
 - Confirmed missing paths leave the cache on the next scan without touching disk; permission errors, Git errors and missing parent directories keep cached entries.
-- Projects switch via the sidebar, Quick Launch or Open Submodule; worktrees switch via the view's Worktrees group.
+- Projects switch via the sidebar, Quick Launch or Open Submodule; worktrees switch from the view's branches and commits checked out in them.
 - Empty states stay blank with no welcome or placeholder text; errors are always shown.
 
 ## Core flows

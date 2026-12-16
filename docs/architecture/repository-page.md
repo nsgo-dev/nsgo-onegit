@@ -4,9 +4,9 @@ The repository page displays the selected project. Rather than adding a second s
 
 ## Worktrees
 
-The view's Worktrees group lists every worktree Git reports for the repository, including worktrees outside the parent directory, and appears only when more than one exists. The main worktree comes first, named after the project directory, with the active worktree highlighted.
+Onegit reads every worktree Git reports for the repository, including worktrees outside the parent directory. The Git view marks branches checked out in a worktree with a folder in the commit graph rather than listing worktrees.
 
-Double-clicking another worktree, or a branch checked out there, switches the view to that path in place without running `git checkout`. Adding or deleting a worktree updates the group while keeping the current selection when still valid. Switching projects or worktrees, or closing the window, discards in-flight reads.
+Double-clicking a branch checked out in another worktree, or choosing Open Worktree from its menu, switches the view to that path in place without running `git checkout`. Adding or deleting a worktree rereads the list while keeping the current selection when still valid. Switching projects or worktrees, or closing the window, discards in-flight reads.
 
 ## Title bar actions
 

@@ -1,6 +1,6 @@
 // Package gitview is an embeddable Git repository view for NSGo apps: a
-// refs pane with the worktree's uncommitted changes, the history, worktrees
-// and the branches, remote branches and tags, beside the chosen section,
+// refs pane with the worktree's uncommitted changes, the history and the
+// branches, remote branches and tags, beside the chosen section,
 // either the changed files or the revision graph with the selected commit's
 // details. It also runs the Git writes its toolbar and its refs' and
 // commits' menus ask for, with their dialogs.
@@ -82,8 +82,8 @@ type Options struct {
 	// the worktree at path, whether or not it failed.
 	OnWrite func(op, path string)
 	// OpenWorktree shows the worktree at path, as Git lists it, when the
-	// user double-clicks a worktree or a branch another worktree has checked
-	// out. Nil leaves them alone.
+	// user opens another worktree, such as by double-clicking a branch it has
+	// checked out. Nil leaves them alone.
 	OpenWorktree func(path string)
 	// OpenFile opens a file path with its default application, or a
 	// directory in the file manager, as a file menu's Open File and Open
@@ -1285,13 +1285,6 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 				return g.items
 			}, "compare")})
 	}
-	// A repository's only worktree needs no list.
-	if len(v.repo.checkouts) > 1 {
-		if checkouts := filterCheckouts(v.git.os(), v.repo.checkouts, query); len(checkouts) > 0 {
-			found = true
-			nodes = append(nodes, v.refGroup(cx, "worktrees", v.text("worktrees"), lucide.FolderGit2, true, query != "", v.worktreesGroupMenu, v.worktreeRows(cx, checkouts)))
-		}
-	}
 	if pinned := v.pinnedRefs(); len(pinned) > 0 {
 		visible := query == ""
 		for _, ref := range pinned {
@@ -1655,20 +1648,6 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 	return rows
 }
 
-// worktreesGroupMenu is the Worktrees heading's context menu.
-func (v *View) worktreesGroupMenu() []core.MenuItem {
-	t, hasHead := v.headTarget()
-	can := v.canSync()
-	g := &menuGroups{}
-	g.item(v.text("worktree_add_menu"), !can || !hasHead, func() { v.openRefAction(OpWorktree, t) })
-	g.item(v.text("worktree_prune"), !can, func() {
-		v.run(OpWorktree, v.text("worktree_prune_failed"), func(git Git, p string) error {
-			return git.PruneWorktrees(p)
-		})
-	})
-	return g.items
-}
-
 // refFolderMenu is the context menu for a branch, remote-subfolder, or tag folder row.
 func (v *View) refFolderMenu(cx *core.Scope, group string, folder *refNode) []core.MenuItem {
 	g := &menuGroups{}
@@ -1766,88 +1745,59 @@ func (v *View) worktreeRemoveDialogView(cx *core.Scope) core.Node {
 	})
 }
 
-// worktreeRows lists worktrees by their directory's name, the shown one in
-// bold. Choosing one selects its checked out commit, and double-clicking
-// another goes to OpenWorktree.
-func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
-	var mainPath string
-	if len(v.repo.checkouts) > 0 {
-		mainPath = v.repo.checkouts[0].Path
-	}
-	var rows []core.Node
-	for _, item := range checkouts {
-		w := item
-		id := "worktrees/" + w.Path
-		isMain := mainPath != "" && samePath(v.git.os(), w.Path, mainPath)
-		shown := func() bool { return samePath(v.git.os(), w.Path, v.path) }
-		tip := w.Path
-		if w.Branch != "" {
-			tip = w.Branch + "\n" + tip
-		}
-		menu := func() []core.MenuItem {
-			can := v.canSync()
-			isShown := shown()
-			g := &menuGroups{}
-			if v.opts.OpenWorktree != nil && !isShown {
-				g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": v.worktreeName(w.Path)}), false, func() { v.opts.OpenWorktree(w.Path) })
-			}
-			g.group()
-			if v.opts.OpenFile != nil {
-				g.item(v.text("open_folder"), false, func() {
-					go func() {
-						if err := v.opts.OpenFile(w.Path); err != nil {
-							v.showFileActionError(v.text("open_folder_failed"), err)
-						}
-					}()
-				})
-			}
-			if v.opts.RevealFile != nil {
-				g.item(v.text("show_in_file_manager"), false, func() { go v.opts.RevealFile(w.Path) })
-			}
-			if v.opts.OpenInTerminal != nil {
-				g.item(v.text("open_in_terminal"), false, func() { go v.opts.OpenInTerminal(w.Path) })
-			}
-			if v.opts.OpenInEditor != nil {
-				g.item(v.text("open_in_editor"), false, func() { go v.opts.OpenInEditor(w.Path) })
-			}
-			g.group()
-			if w.Locked {
-				g.item(v.text("worktree_unlock"), !can || isMain, func() {
-					v.run(OpWorktree, v.text("worktree_unlock_failed"), func(git Git, p string) error {
-						return git.UnlockWorktree(p, w.Path)
-					})
-				})
-			} else {
-				g.item(v.text("worktree_lock"), !can || isMain, func() {
-					v.run(OpWorktree, v.text("worktree_lock_failed"), func(git Git, p string) error {
-						return git.LockWorktree(p, w.Path)
-					})
-				})
-			}
-			g.item(v.text("worktree_remove"), !can || isMain || isShown, func() { v.openRemoveWorktree(w.Path) })
-			g.group()
-			g.item(v.text("copy_worktree_path"), false, func() { cx.SetClipboard(w.Path) })
-			if w.Branch != "" {
-				g.item(v.text("ref_copy_branches"), false, func() { cx.SetClipboard(w.Branch) })
-			}
-			return g.items
-		}
-		rows = append(rows, v.treeItem(cx, v.worktreeName(w.Path), tip, 0,
-			func() bool { return v.section == sectionCommits && v.ref == id }, shown,
-			func() {
-				if w.Head != "" {
-					v.revealCommit(w.Head)
-					v.ref = id
-					v.invalidate()
+// worktreeMenu adds the submenu of another worktree, w, to g: opening its
+// directory, locking and removing it, and copying its path.
+func (v *View) worktreeMenu(cx *core.Scope, g *menuGroups, w Checkout) {
+	isMain := len(v.repo.checkouts) > 0 && samePath(v.git.os(), w.Path, v.repo.checkouts[0].Path)
+	can := v.canSync()
+	m := &menuGroups{}
+	if v.opts.OpenFile != nil {
+		m.item(v.text("open_folder"), false, func() {
+			go func() {
+				if err := v.opts.OpenFile(w.Path); err != nil {
+					v.showFileActionError(v.text("open_folder_failed"), err)
 				}
-			},
-			func() {
-				if !shown() && v.opts.OpenWorktree != nil {
-					v.opts.OpenWorktree(w.Path)
-				}
-			}, menu, "ref-"+id))
+			}()
+		})
 	}
-	return rows
+	if v.opts.RevealFile != nil {
+		m.item(v.text("show_in_file_manager"), false, func() { go v.opts.RevealFile(w.Path) })
+	}
+	if v.opts.OpenInTerminal != nil {
+		m.item(v.text("open_in_terminal"), false, func() { go v.opts.OpenInTerminal(w.Path) })
+	}
+	if v.opts.OpenInEditor != nil {
+		m.item(v.text("open_in_editor"), false, func() { go v.opts.OpenInEditor(w.Path) })
+	}
+	m.group()
+	if w.Locked {
+		m.item(v.text("worktree_unlock"), !can || isMain, func() {
+			v.run(OpWorktree, v.text("worktree_unlock_failed"), func(git Git, p string) error {
+				return git.UnlockWorktree(p, w.Path)
+			})
+		})
+	} else {
+		m.item(v.text("worktree_lock"), !can || isMain, func() {
+			v.run(OpWorktree, v.text("worktree_lock_failed"), func(git Git, p string) error {
+				return git.LockWorktree(p, w.Path)
+			})
+		})
+	}
+	m.item(v.text("worktree_remove"), !can || isMain, func() { v.openRemoveWorktree(w.Path) })
+	m.group()
+	m.item(v.text("copy_worktree_path"), false, func() { cx.SetClipboard(w.Path) })
+	g.submenu(v.textf("worktree_submenu", map[string]any{"Worktree": v.worktreeName(w.Path)}), false, m.items)
+}
+
+// otherWorktree is the worktree other than the shown one that has the local
+// branch checked out.
+func (v *View) otherWorktree(branch string) (Checkout, bool) {
+	for _, c := range v.repo.checkouts {
+		if branch != "" && c.Branch == branch && !samePath(v.git.os(), c.Path, v.path) {
+			return c, true
+		}
+	}
+	return Checkout{}, false
 }
 
 // saveWorktreePatch writes unstaged or staged diff (optionally restricted to
@@ -1872,22 +1822,6 @@ func (v *View) saveWorktreePatch(staged bool, paths []string, defaultName string
 
 // worktreeName is the last part of a worktree's path.
 func (v *View) worktreeName(p string) string { return host.Base(v.git.os(), p) }
-
-// filterCheckouts keeps the worktrees whose name or branch contains query,
-// ignoring case. An empty query keeps every worktree.
-func filterCheckouts(goos string, checkouts []Checkout, query string) []Checkout {
-	query = strings.ToLower(query)
-	if query == "" {
-		return checkouts
-	}
-	var kept []Checkout
-	for _, w := range checkouts {
-		if strings.Contains(strings.ToLower(host.Base(goos, w.Path)), query) || strings.Contains(strings.ToLower(w.Branch), query) {
-			kept = append(kept, w)
-		}
-	}
-	return kept
-}
 
 // iconButton is a small square ghost button with a tooltip; active ones
 // show their option is on.
