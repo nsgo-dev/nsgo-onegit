@@ -1187,6 +1187,9 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	o := &s.customCmdOutput
 	shown := core.NewMemo(cx, func() bool { s.track(); return o.open })
+	// The footer rebuilds only when running flips, so a window update during
+	// a press keeps the pressed button.
+	running := core.NewMemo(cx, func() bool { s.track(); return o.running })
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if !shown.Get() {
 			return nil
@@ -1260,8 +1263,7 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 		Children:  []core.Node{body},
 		Footer: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				s.track()
-				if o.running {
+				if running.Get() {
 					return ui.Button{Text: s.text("取消"), Variant: ui.ButtonDanger, TestID: "cancel", OnPress: func() {
 						s.cancelCustomCommandOutput()
 						s.customCmdOutput.problem = s.text("已取消")

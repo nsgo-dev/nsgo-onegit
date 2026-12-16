@@ -282,12 +282,13 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 	git(t, repo, "stash", "push", "-q", "-m", "saved-work")
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("working\n"), 0o644)
 
-	var editorOpened, terminalOpened string
+	// The view opens editors and terminals off the engine.
+	editorOpened, terminalOpened := make(chan string, 1), make(chan string, 1)
 	v, app, wait := startView(t, Options{
 		Language:       "en",
 		Host:           envHost(g),
-		OpenInEditor:   func(p string) { editorOpened = p },
-		OpenInTerminal: func(d string) { terminalOpened = d },
+		OpenInEditor:   func(p string) { editorOpened <- p },
+		OpenInTerminal: func(d string) { terminalOpened <- d },
 	})
 	v.SetPath(repo)
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded && v.current.loaded }
@@ -323,15 +324,13 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 	}
 	app.RightClick("id:ref-worktrees/" + linkedPath)
 	app.ChoosePopup("Open in Terminal")
-	wait(func() bool { return terminalOpened != "" })
-	if filepath.Clean(terminalOpened) != filepath.Clean(linkedPath) {
-		t.Fatalf("terminalOpened = %q, want %q", terminalOpened, linkedPath)
+	if got := await(t, terminalOpened); filepath.Clean(got) != filepath.Clean(linkedPath) {
+		t.Fatalf("terminal opened %q, want %q", got, linkedPath)
 	}
 	app.RightClick("id:ref-worktrees/" + linkedPath)
 	app.ChoosePopup("Open in External Editor")
-	wait(func() bool { return editorOpened != "" })
-	if filepath.Clean(editorOpened) != filepath.Clean(linkedPath) {
-		t.Fatalf("editorOpened = %q, want %q", editorOpened, linkedPath)
+	if got := await(t, editorOpened); filepath.Clean(got) != filepath.Clean(linkedPath) {
+		t.Fatalf("editor opened %q, want %q", got, linkedPath)
 	}
 	app.RightClick("id:ref-worktrees/" + linkedPath)
 	app.ChoosePopup("Lock Worktree")

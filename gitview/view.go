@@ -94,10 +94,11 @@ type Options struct {
 	// leaves that item out.
 	RevealFile func(path string)
 	// OpenInEditor opens a file or directory path in the user's configured
-	// external editor. Nil hides Open in External Editor items.
+	// external editor. It runs off the engine; nil hides Open in External
+	// Editor items.
 	OpenInEditor func(path string)
 	// OpenInTerminal opens a directory in the user's configured terminal.
-	// Nil hides Open in Terminal items.
+	// It runs off the engine; nil hides Open in Terminal items.
 	OpenInTerminal func(dir string)
 	// Toaster shows the view's failures as toasts.
 	Toaster *ui.Toaster
