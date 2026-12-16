@@ -55,11 +55,11 @@ Press `⌘P` (`Ctrl+P`) or click **Search…** to open Quick Launch. Type to fin
 | `⌘0` | Jump to `HEAD` in the commit graph |
 | `⌘F` | Find in the commit list |
 | `⌘⇧F` | Search history |
-| `⌘⇧D` | Show or hide the selected commit's details |
+| `⌘⇧D` | Expand or collapse the commit details panel |
 | `⌘C` / `⌘⇧C` | Copy the selected commits' hashes / full commit info |
 | `⌘⇧B` / `⌘⇧G` | New branch / new tag at the selected commit, or at `HEAD` |
 | `⌘S` / `⌘⇧S` | Stage / unstage the selected files |
 | `⌘⇧D` in a file list | Discard the selected files' changes |
 | `⌘↵` / `⌘⇧↵` | Commit / commit and push |
 | `⌘↑` / `⌘↓` | Previous / next change in a diff |
-| `Esc` | Close the commit details or the find bar |
+| `Esc` | Collapse the commit details panel or close the find bar |

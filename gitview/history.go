@@ -21,14 +21,13 @@ const (
 	detailFiles
 )
 
-// The open details float historyPanelMargin from the view's edges,
-// historyPanelHeight tall until their tab row is dragged, keeping at least
-// historyPanelMinHeight of themselves and historyListMinHeight of the list.
+// The expanded details dock below the list at historyPanelHeight until
+// their header row is dragged, keeping at least historyPanelMinHeight of
+// themselves and historyListMinHeight of the list.
 const (
 	historyPanelHeight    = 460
 	historyPanelMinHeight = 120
 	historyListMinHeight  = 120
-	historyPanelMargin    = 8
 )
 
 // historyState is the view's history: the commit list, its find bar and the
@@ -44,10 +43,9 @@ type historyState struct {
 	// selected is the selected row's hash, and reveal a commit to select
 	// once the history is read.
 	selected, reveal string
-	// open shows the selected commit's details floating over the list's
-	// lower part, and height is the history's height, from which the list
-	// keeps its last rows and scroll bar clear of them. panel is the height
-	// their tab row was dragged to, zero for the default.
+	// open expands the docked commit details below the list; collapsed, only
+	// its header row shows. height is the history container's height, and
+	// panel is the height the header row was dragged to, zero for the default.
 	open          bool
 	detail        int
 	height, panel core.Points
@@ -278,13 +276,10 @@ func (v *View) showCommit(hash string) {
 	v.selectCommit(hash)
 }
 
-// selectCommit shows a row's details, reading the files its tab needs, and
-// opens them when another row is chosen.
+// selectCommit records the selected row and reads the files its tab needs
+// when the details panel is expanded, keeping its expanded/collapsed state.
 func (v *View) selectCommit(hash string) {
 	h := &v.history
-	if hash != h.selected {
-		h.open = hash != ""
-	}
 	h.selected = hash
 	defer v.invalidate()
 	if hash == "" {
@@ -293,7 +288,17 @@ func (v *View) selectCommit(hash string) {
 		h.changes.key, h.files.key = "", ""
 		return
 	}
-	path := v.path
+	v.loadCommitDetail()
+}
+
+// loadCommitDetail reads the selected commit's changed or browsed files when
+// the details panel is expanded on a tab that needs them.
+func (v *View) loadCommitDetail() {
+	h := &v.history
+	if !h.open || h.selected == "" {
+		return
+	}
+	path, hash := v.path, h.selected
 	switch h.detail {
 	case detailChanges:
 		if h.changes.key != hash {
@@ -306,16 +311,39 @@ func (v *View) selectCommit(hash string) {
 	}
 }
 
-// activateCommit opens the commit's details and asks to check it out, as a
-// double click or Return on its row does.
+// setDetailsOpen expands or collapses the docked commit details panel and
+// persists the choice.
+func (v *View) setDetailsOpen(open bool) {
+	h := &v.history
+	if h.open == open && v.state.DetailsOpen == open {
+		return
+	}
+	h.open = open
+	v.state.DetailsOpen = open
+	if open {
+		if h.selected == "" && len(v.repo.commits) > 0 {
+			v.showCommit(v.repo.commits[0].Hash)
+		} else {
+			v.loadCommitDetail()
+		}
+	}
+	v.saveState()
+	v.invalidate()
+}
+
+// toggleDetails flips the docked commit details panel between expanded and
+// collapsed.
+func (v *View) toggleDetails() { v.setDetailsOpen(!v.history.open) }
+
+// activateCommit selects the commit and asks to check it out, as a double
+// click or Return on its row does.
 func (v *View) activateCommit(commit Commit) {
 	v.ref = ""
 	v.selectCommit(commit.Hash)
-	v.history.open = true
 	v.openCheckout(commitTarget(commit))
 }
 
-// panelHeight is the open details' height, within the history's limits
+// panelHeight is the expanded details' height, within the history's limits
 // once its height is known.
 func (h *historyState) panelHeight() core.Points {
 	height := h.panel
@@ -323,13 +351,13 @@ func (h *historyState) panelHeight() core.Points {
 		height = historyPanelHeight
 	}
 	if h.height > 0 {
-		height = min(height, h.height-historyPanelMargin-historyListMinHeight)
+		height = min(height, h.height-1-historyListMinHeight)
 	}
 	return max(historyPanelMinHeight, height)
 }
 
 // historyView shows the commit list, with the find bar above it while
-// open, under the selected commit's details floating in a glass panel.
+// open, and the docked commit details panel below it.
 func (v *View) historyView(cx *core.Scope) core.Node {
 	h := &v.history
 	h.selection = ui.NewSelection(cx, true)
@@ -347,25 +375,12 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		v.invalidate()
 	})
 	cx.OnKeyWith("mod+shift+d", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		if h.open {
-			h.open = false
-			v.invalidate()
-			return
-		}
-		if h.selected == "" && len(v.repo.commits) > 0 {
-			v.showCommit(v.repo.commits[0].Hash)
-			return
-		}
-		if h.selected != "" {
-			h.open = true
-			v.invalidate()
-		}
+		v.toggleDetails()
 	})
-	// Escape hides the details unless the find bar took it.
+	// Escape collapses the details unless the find bar took it.
 	cx.OnKey("escape", func() {
 		if h.open {
-			h.open = false
-			v.invalidate()
+			v.setDetailsOpen(false)
 		}
 	})
 	cx.OnKeyWith("mod+c", core.KeyOptions{When: core.KeyNotEditing}, func() {
@@ -467,11 +482,10 @@ func (v *View) refFilterBar(cx *core.Scope) core.Node {
 	}}
 }
 
-// historyList is the find bar over the list and the details floating over
-// its lower part. The list keeps its place as the details open and close.
+// historyList is the find bar over the list and the docked commit details
+// panel below it.
 func (v *View) historyList(cx *core.Scope) core.Node {
 	h := &v.history
-	colors := ui.ColorsOf(cx)
 	list := ui.List{Ref: h.list, Label: v.text("all_commits"), TestID: "history", Selection: h.selection, EstimatedSize: commitgraph.RowHeight,
 		Count: h.graph.Len,
 		Key:   func(i int) any { return h.graph.At(i).Hash },
@@ -497,31 +511,9 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 		Row: func(cx *core.Scope, row core.ListRow) core.Node {
 			return v.commitRow(cx, func() commitgraph.Item { return h.graph.At(row.Index()) })
 		},
-		Style: ui.FillRest,
-		ListStyleFunc: func() core.Style {
-			v.track()
-			bottom := core.Points(8)
-			if h.open {
-				bottom += h.panelHeight() + historyPanelMargin
-			}
-			return core.Style{Padding: core.Edges{Top: 6, Right: 8, Bottom: bottom, Left: 8}}
-		}}
-	details := core.Show{When: func() bool { v.track(); return h.open }, Then: func(cx *core.Scope) core.Node {
-		return core.View{TestID: "commit-details", Style: core.Style{Position: core.Absolute, Left: core.Pt(historyPanelMargin), Right: core.Pt(historyPanelMargin),
-			Bottom: core.Pt(historyPanelMargin), MinHeight: core.Pt(0), CornerRadius: 12, BorderWidth: 1, Overflow: core.Hidden},
-			StyleFunc: func() core.Style {
-				v.track()
-				shadow := ui.Black(0.08)
-				if cx.Dark() {
-					shadow = ui.Black(0.24)
-				}
-				// Liquid Glass where the system has it, else a frosted blur,
-				// tinted with the surface.
-				return core.Style{Height: core.Pt(h.panelHeight()), BorderColor: colors.Border(), Background: ui.Alpha(colors.Surface(), 0.7),
-					GlassEffect: core.GlassRegular, BackdropFilters: []core.Filter{core.Blur(24)}, Shadows: []core.BoxShadow{ui.Shadow(0, 2, 8, 0, shadow)}}
-			},
-			Children: []core.Node{v.commitDetails(cx)}}
-	}}
+		Style:     ui.FillRest,
+		ListStyle: core.Style{Padding: core.Edges{Top: 6, Right: 8, Bottom: 8, Left: 8}},
+	}
 	return core.View{Style: ui.FillRest, Children: []core.Node{
 		v.findBar(cx),
 		core.View{Style: ui.FillRest, OnLayout: func(b core.Bounds) {
@@ -529,7 +521,7 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 				h.height = b.Size.Height
 				v.invalidate()
 			}
-		}, Children: []core.Node{list, details}},
+		}, Children: []core.Node{list, hairline(cx), v.commitDetails(cx)}},
 	}}
 }
 
@@ -805,41 +797,84 @@ func headCommit(commits []Commit) string {
 	return ""
 }
 
-// commitDetails shows the selected commit's message, changes or files
-// below their tab row, which ends with a button closing them. Dragging the
-// row resizes the details, and a double click restores their height.
+// commitDetails is the docked bottom panel showing the selected commit's
+// message, changes or files below its header row. When collapsed, only the
+// header row shows; dragging the header row while expanded resizes the panel,
+// and a double click restores its default height.
 func (v *View) commitDetails(cx *core.Scope) core.Node {
 	h := &v.history
+	colors := ui.ColorsOf(cx)
 	tabs := ui.Tabs[int]{Variant: ui.TabsSegmented, Label: v.text("commit_details"), TestID: "detail-tabs",
 		Options: []ui.Option[int]{{Value: detailMessage, Label: v.text("commit_message")}, {Value: detailChanges, Label: v.text("commit_changes")},
 			{Value: detailFiles, Label: v.text("commit_files")}},
 		Value: func() int { v.track(); return h.detail },
 		OnChange: func(d int) {
 			h.detail = d
-			v.selectCommit(h.selected)
+			v.loadCommitDetail()
+			v.invalidate()
 		}}
+	toggle := ui.IconButton{
+		Icon: func() *core.SVG {
+			v.track()
+			if h.open {
+				return lucide.ChevronDown()
+			}
+			return lucide.ChevronUp()
+		},
+		LabelFunc: func() string {
+			v.track()
+			if h.open {
+				return v.text("collapse_details")
+			}
+			return v.text("expand_details")
+		},
+		Shortcut: "mod+shift+d",
+		Size:     28,
+		IconSize: 16,
+		TestID:   "toggle-details",
+		OnPress:  v.toggleDetails,
+	}
 	var start core.Points
-	bar := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.All(6), FlexShrink: core.NoShrink, Cursor: core.CursorRowResize},
+	bar := core.View{
+		TestID: "commit-details-header",
+		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.All(6), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			v.track()
+			if h.open {
+				return core.Style{Cursor: core.CursorRowResize}
+			}
+			return core.Style{Cursor: core.CursorDefault}
+		},
 		OnPan: func(e core.PanEvent) {
+			if !h.open {
+				return
+			}
 			if e.Phase == core.GestureBegan {
 				start = h.panelHeight()
 			}
 			h.panel = start - e.Translation.Y
 			h.panel = h.panelHeight()
+			if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
+				v.state.DetailsHeight = float32(h.panel)
+				v.saveState()
+			}
 			v.invalidate()
 		},
 		OnPress: func(e core.PressEvent) {
-			if e.Clicks >= 2 {
+			if h.open && e.Clicks >= 2 {
 				h.panel = 0
+				v.state.DetailsHeight = 0
+				v.saveState()
 				v.invalidate()
 			}
 		},
-		Children: []core.Node{tabs, ui.Spacer{}, v.iconButton(v.text("close_details"), lucide.X, 28, nil, nil, func() {
-			h.open = false
-			v.invalidate()
-		}, "close-details")}}
+		Children: []core.Node{tabs, ui.Spacer{}, toggle},
+	}
 	shown := core.NewMemo(cx, func() string {
 		v.track()
+		if !h.open {
+			return ""
+		}
 		if commitIndex(v.repo.commits, h.selected) < 0 {
 			return ""
 		}
@@ -877,7 +912,22 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 		})
 		return node
 	})
-	return core.View{Style: ui.FillRest, Children: []core.Node{bar, hairline(cx), content}}
+	body := core.Show{When: func() bool { v.track(); return h.open }, Then: func(cx *core.Scope) core.Node {
+		return core.Group{hairline(cx), content}
+	}}
+	return core.View{
+		TestID: "commit-details",
+		Style:  core.Style{MinHeight: core.Pt(0), FlexShrink: core.NoShrink, Overflow: core.Hidden},
+		StyleFunc: func() core.Style {
+			v.track()
+			s := core.Style{Background: colors.Surface()}
+			if h.open {
+				s.Height = core.Pt(h.panelHeight())
+			}
+			return s
+		},
+		Children: []core.Node{bar, body},
+	}
 }
 
 // commitMessage shows a commit's author, its committer when another person

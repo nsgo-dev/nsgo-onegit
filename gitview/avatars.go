@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -52,8 +55,13 @@ type avatarCache struct {
 	// services' avatar URLs.
 	dir, github, gravatar string
 	client                *http.Client
+	ctx                   context.Context
+	cancel                context.CancelFunc
 	images                map[string][]byte
-	slots                 chan struct{}
+	// retry records keys whose fetch failed transiently so Reload can try
+	// again without retrying on every view invalidation.
+	retry map[string]bool
+	slots chan struct{}
 
 	// githubDefault is GitHub's picture for an email without an account,
 	// read once it is first needed.
@@ -62,8 +70,23 @@ type avatarCache struct {
 }
 
 func newAvatarCache(dir string) *avatarCache {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &avatarCache{dir: dir, github: "https://avatars.githubusercontent.com/u/e", gravatar: "https://gravatar.com/avatar/",
-		client: &http.Client{Timeout: 15 * time.Second}, images: map[string][]byte{}, slots: make(chan struct{}, avatarFetches)}
+		client: &http.Client{Timeout: 15 * time.Second}, ctx: ctx, cancel: cancel,
+		images: map[string][]byte{}, retry: map[string]bool{}, slots: make(chan struct{}, avatarFetches)}
+}
+
+func (ac *avatarCache) close() {
+	if ac.cancel != nil {
+		ac.cancel()
+	}
+}
+
+func (ac *avatarCache) clearRetry() {
+	for key := range ac.retry {
+		delete(ac.images, key)
+		delete(ac.retry, key)
+	}
 }
 
 // avatarHash is Gravatar's key for an email: the SHA-256 of its trimmed,
@@ -86,18 +109,37 @@ func (v *View) avatar(email string) []byte {
 		return img
 	}
 	ac.images[key] = nil
+	delete(ac.retry, key)
 	go func() {
-		ac.slots <- struct{}{}
-		data := ac.read(email, time.Now())
+		select {
+		case ac.slots <- struct{}{}:
+		case <-ac.ctx.Done():
+			return
+		}
+		data, transient := ac.read(email, time.Now())
 		<-ac.slots
 		if data == nil {
+			if transient {
+				v.dispatch(func() {
+					if v.closed {
+						return
+					}
+					if ac.images[key] == nil {
+						ac.retry[key] = true
+					}
+				})
+			}
 			return
 		}
 		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
 			return
 		}
 		v.dispatch(func() {
+			if v.closed {
+				return
+			}
 			ac.images[key] = data
+			delete(ac.retry, key)
 			v.invalidate()
 		})
 	}()
@@ -106,18 +148,26 @@ func (v *View) avatar(email string) []byte {
 
 // read returns the picture of email from the disk cache while fresh, else
 // from GitHub or Gravatar, recording their answer; nil means there is none.
-func (ac *avatarCache) read(email string, now time.Time) []byte {
+// transient is true when the lookup failed due to a non-404 error without a
+// cached picture.
+func (ac *avatarCache) read(email string, now time.Time) ([]byte, bool) {
 	key := avatarHash(email)
 	picture, missing := filepath.Join(ac.dir, key+".picture"), filepath.Join(ac.dir, key+".missing")
 	// Earlier versions asked Gravatar alone; their answers are dropped.
 	os.Remove(filepath.Join(ac.dir, key))
 	os.Remove(filepath.Join(ac.dir, key+".none"))
 	cached, _ := os.ReadFile(picture)
+	if len(cached) > 0 {
+		if _, _, err := image.DecodeConfig(bytes.NewReader(cached)); err != nil {
+			os.Remove(picture)
+			cached = nil
+		}
+	}
 	if info, err := os.Stat(picture); err == nil && len(cached) > 0 && now.Sub(info.ModTime()) < avatarMaxAge {
-		return cached
+		return cached, false
 	}
 	if info, err := os.Stat(missing); err == nil && now.Sub(info.ModTime()) < avatarMissingMaxAge {
-		return nil
+		return nil, false
 	}
 	data, err := ac.download(email)
 	switch {
@@ -126,15 +176,15 @@ func (ac *avatarCache) read(email string, now time.Time) []byte {
 		if os.MkdirAll(ac.dir, 0700) == nil {
 			os.WriteFile(missing, nil, 0600)
 		}
-		return nil
+		return nil, false
 	case err != nil:
-		return cached
+		return cached, len(cached) == 0
 	}
 	os.Remove(missing)
 	if os.MkdirAll(ac.dir, 0700) == nil {
 		writeFileAtomic(picture, data)
 	}
-	return data
+	return data, false
 }
 
 var errNoAvatar = errors.New("no avatar")
@@ -182,13 +232,17 @@ func (ac *avatarCache) githubNone() ([]byte, error) {
 }
 
 func (ac *avatarCache) githubURL(email string) string {
-	return fmt.Sprintf("%s?email=%s&s=%d", ac.github, url.QueryEscape(strings.TrimSpace(email)), avatarPixels)
+	return fmt.Sprintf("%s?email=%s&s=%d", ac.github, url.QueryEscape(strings.ToLower(strings.TrimSpace(email))), avatarPixels)
 }
 
 // fetch downloads the picture at address, answering errNoAvatar when the
 // service has none.
 func (ac *avatarCache) fetch(address string) ([]byte, error) {
-	resp, err := ac.client.Get(address)
+	req, err := http.NewRequestWithContext(ac.ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := ac.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +312,14 @@ func (v *View) avatarStack(cx *core.Scope, commit Commit, size core.Points) core
 	return core.View{Style: core.Style{Width: core.Pt(size + step*core.Points(len(co)) + 2), Height: core.Pt(size + 2), FlexShrink: core.NoShrink}, Children: layers}
 }
 
+// avatarSourceURI builds a non-empty synthetic URI for ui.Avatar/base.Avatar
+// (which mounts core.Image only when ImageSource.URI is non-empty) while
+// platform image loaders decode ImageSource.Data directly.
+func avatarSourceURI(email string, data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("avatar:%s:%x", avatarHash(email), sum[:8])
+}
+
 // avatarView is a commit author's avatar, size wide, or their initials
 // until it is read or when there is none.
 func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) core.Node {
@@ -266,7 +328,7 @@ func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) 
 		data := picture.Get()
 		a := ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: core.NoShrink}}
 		if data != nil {
-			a.Image = core.ImageSource{Data: data}
+			a.Image = core.ImageSource{URI: avatarSourceURI(email, data), Data: data}
 		}
 		return a
 	})

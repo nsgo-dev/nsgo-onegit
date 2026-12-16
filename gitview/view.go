@@ -224,6 +224,10 @@ type State struct {
 	IssueRules map[string][]hosting.IssueRule `yaml:"issueRules,omitempty" json:"issueRules,omitempty"`
 	// GitFlow remembers Fork's Git Flow finish options.
 	GitFlow GitFlowState `yaml:"gitFlow,omitempty" json:"gitFlow,omitempty"`
+	// DetailsOpen keeps the commit details panel expanded in history.
+	DetailsOpen bool `yaml:"detailsOpen,omitempty" json:"detailsOpen,omitempty"`
+	// DetailsHeight is the commit details panel's height; zero keeps the default.
+	DetailsHeight float32 `yaml:"detailsHeight,omitempty" json:"detailsHeight,omitempty"`
 }
 
 // section is what the view shows beside its refs pane.
@@ -411,6 +415,10 @@ func New(opts Options) *View {
 	}
 	if opts.AvatarDir != "" {
 		v.avatars = newAvatarCache(opts.AvatarDir)
+	}
+	v.history.open = v.state.DetailsOpen
+	if v.state.DetailsHeight > 0 {
+		v.history.panel = core.Points(v.state.DetailsHeight)
 	}
 	v.current = v.newFilePane(false)
 	v.stashFiles = v.newFilePane(false)
@@ -692,6 +700,9 @@ func (v *View) Reload() {
 	if v.closed {
 		return
 	}
+	if v.avatars != nil {
+		v.avatars.clearRetry()
+	}
 	v.loadRepository()
 	v.loadChanges()
 	if v.section == sectionCompare {
@@ -704,6 +715,9 @@ func (v *View) Reload() {
 func (v *View) Close() {
 	v.saveDraft()
 	v.closed = true
+	if v.avatars != nil {
+		v.avatars.close()
+	}
 	v.removeTempDirs()
 }
 

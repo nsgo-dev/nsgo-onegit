@@ -81,7 +81,9 @@ func TestViewFileMenus(t *testing.T) {
 	// shows in the Files tab.
 	app.Press("id:all-commits")
 	app.Press(commitRow("second"))
-	wait(func() bool { return v.history.selected == second && v.history.open })
+	wait(func() bool { return v.history.selected == second })
+	app.Press("id:toggle-details")
+	wait(func() bool { return v.history.open })
 	app.Press("role:tab Changes")
 	wait(func() bool {
 		return v.history.changes.loaded && !v.history.changes.loading && !v.history.changes.fileLoading
@@ -209,7 +211,9 @@ func TestViewFolderMenus(t *testing.T) {
 	// out the items only one file has.
 	app.Press("id:all-commits")
 	app.Press(commitRow("folder"))
-	wait(func() bool { return v.history.selected == added && v.history.open })
+	wait(func() bool { return v.history.selected == added })
+	app.Press("id:toggle-details")
+	wait(func() bool { return v.history.open })
 	app.Press("role:tab Files")
 	wait(func() bool {
 		return v.history.files.loaded && !v.history.files.loading && !v.history.files.fileLoading
