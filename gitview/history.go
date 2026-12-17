@@ -337,10 +337,14 @@ func (v *View) setDetailsOpen(open bool) {
 func (v *View) toggleDetails() { v.setDetailsOpen(!v.history.open) }
 
 // activateCommit selects the commit and asks to check it out, as a double
-// click or Return on its row does.
+// click or Return on its row does. In ReadOnly mode it selects the commit
+// without opening checkout.
 func (v *View) activateCommit(commit Commit) {
 	v.ref = ""
 	v.selectCommit(commit.Hash)
+	if v.opts.ReadOnly {
+		return
+	}
 	v.openCheckout(commitTarget(commit))
 }
 

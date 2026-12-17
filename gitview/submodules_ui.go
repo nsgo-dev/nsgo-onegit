@@ -37,6 +37,9 @@ func filterSubmodules(list []Submodule, query string) []Submodule {
 
 // submoduleGroupMenu is the Submodules heading's context menu.
 func (v *View) submoduleGroupMenu() []core.MenuItem {
+	if v.opts.ReadOnly {
+		return nil
+	}
 	can := v.canSync()
 	g := &menuGroups{}
 	g.item(v.text("submodule_add"), !can, v.openAddSubmodule)
@@ -116,12 +119,14 @@ func (v *View) submoduleMenu(cx *core.Scope, sub Submodule, fullPath string) []c
 		g.group()
 		g.item(v.viewOnProviderLabel(repo), false, func() { v.openURL(cx, repo.HomeURL()) })
 	}
-	g.group()
-	g.item(v.text("submodule_init"), !can, func() { v.initSubmodule(sub.Path) })
-	g.item(v.text("submodule_update"), !can, func() { v.updateSubmodule(sub.Path) })
-	g.item(v.text("submodule_sync"), !can, func() { v.syncSubmodule(sub.Path) })
-	g.group()
-	g.item(v.text("submodule_remove"), !can, func() { v.openRemoveSubmodule(sub.Path) })
+	if !v.opts.ReadOnly {
+		g.group()
+		g.item(v.text("submodule_init"), !can, func() { v.initSubmodule(sub.Path) })
+		g.item(v.text("submodule_update"), !can, func() { v.updateSubmodule(sub.Path) })
+		g.item(v.text("submodule_sync"), !can, func() { v.syncSubmodule(sub.Path) })
+		g.group()
+		g.item(v.text("submodule_remove"), !can, func() { v.openRemoveSubmodule(sub.Path) })
+	}
 	g.group()
 	copyItems := []core.MenuItem{
 		{Label: v.text("submodule_copy_path"), OnSelect: func() { cx.SetClipboard(sub.Path) }},

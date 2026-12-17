@@ -265,44 +265,46 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 	disabled := !v.canStage() || len(files) == 0
 	g := &menuGroups{}
 	// 1. Primary Git actions (Stage/Unstage, Discard/Delete, Stash, Resolve Conflict).
-	if area == AreaStaged {
-		g.shortcut(v.text("unstage_change"), "mod+shift+s", disabled, func() { v.stageFiles(area, files) })
-	} else {
-		g.shortcut(v.text("stage_change"), "mod+s", disabled, func() { v.stageFiles(area, files) })
-		discardLabel := v.text("discard_changes")
-		if allUntracked(files) {
-			discardLabel = v.textf("delete_untracked", map[string]any{"Count": len(files)})
+	if !v.opts.ReadOnly {
+		if area == AreaStaged {
+			g.shortcut(v.text("unstage_change"), "mod+shift+s", disabled, func() { v.stageFiles(area, files) })
+		} else {
+			g.shortcut(v.text("stage_change"), "mod+s", disabled, func() { v.stageFiles(area, files) })
+			discardLabel := v.text("discard_changes")
+			if allUntracked(files) {
+				discardLabel = v.textf("delete_untracked", map[string]any{"Count": len(files)})
+			}
+			g.shortcut(discardLabel, "mod+shift+d", disabled, func() { v.askDiscard(files) })
 		}
-		g.shortcut(discardLabel, "mod+shift+d", disabled, func() { v.askDiscard(files) })
-	}
-	g.item(v.textf("stash_files", map[string]any{"Count": len(files)}), disabled, func() { v.openStashFiles(files) })
-	var conflicts []FileChange
-	for _, f := range files {
-		if f.Status == 'U' {
-			conflicts = append(conflicts, f)
-		}
-	}
-	if len(conflicts) > 0 {
-		resolveItems := []core.MenuItem{
-			{Label: v.text("resolve_ours"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictOurs) }},
-			{Label: v.text("resolve_theirs"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictTheirs) }},
-			{Separator: true},
-			{Label: v.text("resolve_mark_resolved"), Disabled: !v.canStage(), OnSelect: func() { v.stageFiles(AreaUnstaged, conflicts) }},
-		}
-		if len(conflicts) == 1 {
-			c := conflicts[0]
-			resolveItems = append([]core.MenuItem{
-				{Label: v.text("resolve_conflicts_btn"), Disabled: !v.canStage(), OnSelect: func() { v.openConflictResolver(p.changes.Top, c.Path) }},
-				{Separator: true},
-			}, resolveItems...)
-			if v.opts.OpenExternalMerge != nil {
-				resolveItems = append(resolveItems, core.MenuItem{Separator: true}, core.MenuItem{
-					Label:    v.text("open_external_merge"),
-					OnSelect: func() { v.launchExternalMerge(p.changes.Top, c.Path) },
-				})
+		g.item(v.textf("stash_files", map[string]any{"Count": len(files)}), disabled, func() { v.openStashFiles(files) })
+		var conflicts []FileChange
+		for _, f := range files {
+			if f.Status == 'U' {
+				conflicts = append(conflicts, f)
 			}
 		}
-		g.submenu(v.text("resolve_conflict"), !v.canStage(), resolveItems)
+		if len(conflicts) > 0 {
+			resolveItems := []core.MenuItem{
+				{Label: v.text("resolve_ours"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictOurs) }},
+				{Label: v.text("resolve_theirs"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictTheirs) }},
+				{Separator: true},
+				{Label: v.text("resolve_mark_resolved"), Disabled: !v.canStage(), OnSelect: func() { v.stageFiles(AreaUnstaged, conflicts) }},
+			}
+			if len(conflicts) == 1 {
+				c := conflicts[0]
+				resolveItems = append([]core.MenuItem{
+					{Label: v.text("resolve_conflicts_btn"), Disabled: !v.canStage(), OnSelect: func() { v.openConflictResolver(p.changes.Top, c.Path) }},
+					{Separator: true},
+				}, resolveItems...)
+				if v.opts.OpenExternalMerge != nil {
+					resolveItems = append(resolveItems, core.MenuItem{Separator: true}, core.MenuItem{
+						Label:    v.text("open_external_merge"),
+						OnSelect: func() { v.launchExternalMerge(p.changes.Top, c.Path) },
+					})
+				}
+			}
+			g.submenu(v.text("resolve_conflict"), !v.canStage(), resolveItems)
+		}
 	}
 	// 2. Open / Show in File Manager / External Editor & Diff.
 	g.group()
@@ -311,15 +313,17 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 	g.group()
 	v.fileHistoryActions(g, p, files, dir, false)
 	// 4. Ignore / Stop Tracking / LFS.
-	g.group()
-	v.ignoreItems(g, files, dir)
-	if tracked := trackedFiles(files); len(tracked) > 0 {
-		g.item(v.text("stop_tracking"), !v.canStage(), func() { v.askStopTracking(tracked) })
-	}
-	if one && dir == "" && v.repo.usesLFS {
+	if !v.opts.ReadOnly {
 		g.group()
-		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
-		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
+		v.ignoreItems(g, files, dir)
+		if tracked := trackedFiles(files); len(tracked) > 0 {
+			g.item(v.text("stop_tracking"), !v.canStage(), func() { v.askStopTracking(tracked) })
+		}
+		if one && dir == "" && v.repo.usesLFS {
+			g.group()
+			g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
+			g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
+		}
 	}
 	// 5. Flat Copy Path / Copy Relative Path + Custom Commands.
 	if len(files) > 0 || dir != "" {

@@ -1,6 +1,6 @@
 ### Added
 
-- Add `gitview` embedding options to hide toolbar Stash, hide Current changes, use compact commit rows and mount dialogs independently.
+- Add `gitview` embedding options to hide toolbar Stash, hide Current changes, use compact commit rows, enable read-only mode and mount dialogs independently.
 
 ### Fixed
 

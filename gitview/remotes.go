@@ -55,24 +55,26 @@ func (v *View) selectedOrHeadTarget() (refTarget, bool) {
 func (v *View) branchGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
-	g.item(v.text("ref_new_branch"), !v.canSync() || !hasHead, func() { v.openRefAction(opBranch, t) })
-	g.item(v.text("ref_select_stale"), !v.available(), v.openStaleBranches)
-	g.item(v.text("bulk_push_branches"), !v.canSync(), func() { v.openBulk(bulkPushBranches) })
-	g.item(v.text("bulk_delete_branches"), !v.canSync(), func() { v.openBulk(bulkDeleteBranches) })
-	g.group()
-	g.item(v.text("worktree_add_menu"), !v.canSync() || !hasHead, func() { v.openRefAction(OpWorktree, t) })
-	g.item(v.text("worktree_prune"), !v.canSync(), func() {
-		v.run(OpWorktree, v.text("worktree_prune_failed"), func(git Git, p string) error {
-			return git.PruneWorktrees(p)
+	if !v.opts.ReadOnly {
+		g.item(v.text("ref_new_branch"), !v.canSync() || !hasHead, func() { v.openRefAction(opBranch, t) })
+		g.item(v.text("ref_select_stale"), !v.available(), v.openStaleBranches)
+		g.item(v.text("bulk_push_branches"), !v.canSync(), func() { v.openBulk(bulkPushBranches) })
+		g.item(v.text("bulk_delete_branches"), !v.canSync(), func() { v.openBulk(bulkDeleteBranches) })
+		g.group()
+		g.item(v.text("worktree_add_menu"), !v.canSync() || !hasHead, func() { v.openRefAction(OpWorktree, t) })
+		g.item(v.text("worktree_prune"), !v.canSync(), func() {
+			v.run(OpWorktree, v.text("worktree_prune_failed"), func(git Git, p string) error {
+				return git.PruneWorktrees(p)
+			})
 		})
-	})
-	g.group()
-	gfLabel := v.text("gitflow_menu")
-	if !v.repo.gitFlowInit {
-		gfLabel = v.text("gitflow_init_menu")
+		g.group()
+		gfLabel := v.text("gitflow_menu")
+		if !v.repo.gitFlowInit {
+			gfLabel = v.text("gitflow_init_menu")
+		}
+		g.item(gfLabel, !v.canSync(), v.openGitFlow)
+		g.group()
 	}
-	g.item(gfLabel, !v.canSync(), v.openGitFlow)
-	g.group()
 	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("branches", v.repo.refTrees.branches, true) })
 	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("branches", v.repo.refTrees.branches, false) })
 	g.group()
@@ -85,9 +87,11 @@ func (v *View) branchGroupMenu() []core.MenuItem {
 // adding a remote, folder expand/collapse and independent sort order.
 func (v *View) remoteGroupMenu() []core.MenuItem {
 	g := &menuGroups{}
-	g.item(v.text("remote_fetch_all"), !v.canSync() || len(v.repo.remoteURLs) == 0, v.fetch)
-	g.item(v.text("remote_add"), !v.canSync(), func() { v.openRemoteDialog("") })
-	g.group()
+	if !v.opts.ReadOnly {
+		g.item(v.text("remote_fetch_all"), !v.canSync() || len(v.repo.remoteURLs) == 0, v.fetch)
+		g.item(v.text("remote_add"), !v.canSync(), func() { v.openRemoteDialog("") })
+		g.group()
+	}
 	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("remotes", v.repo.refTrees.remotes, true) })
 	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("remotes", v.repo.refTrees.remotes, false) })
 	g.group()
@@ -102,13 +106,15 @@ func (v *View) remoteGroupMenu() []core.MenuItem {
 func (v *View) tagGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
-	g.item(v.text("ref_new_tag"), !v.canSync() || !hasHead, func() { v.openRefAction(opTag, t) })
-	g.item(v.text("fetch_all_tags"), !v.canSync() || len(v.repo.remoteURLs) == 0, func() {
-		v.run(opFetch, v.text("fetch_failed"), func(git Git, p string) error { return git.FetchTags(p) })
-	})
-	g.item(v.text("bulk_push_tags"), !v.canSync(), func() { v.openBulk(bulkPushTags) })
-	g.item(v.text("bulk_delete_tags"), !v.canSync(), func() { v.openBulk(bulkDeleteTags) })
-	g.group()
+	if !v.opts.ReadOnly {
+		g.item(v.text("ref_new_tag"), !v.canSync() || !hasHead, func() { v.openRefAction(opTag, t) })
+		g.item(v.text("fetch_all_tags"), !v.canSync() || len(v.repo.remoteURLs) == 0, func() {
+			v.run(opFetch, v.text("fetch_failed"), func(git Git, p string) error { return git.FetchTags(p) })
+		})
+		g.item(v.text("bulk_push_tags"), !v.canSync(), func() { v.openBulk(bulkPushTags) })
+		g.item(v.text("bulk_delete_tags"), !v.canSync(), func() { v.openBulk(bulkDeleteTags) })
+		g.group()
+	}
 	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("tags", v.repo.refTrees.tags, true) })
 	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("tags", v.repo.refTrees.tags, false) })
 	g.group()
@@ -124,15 +130,17 @@ func (v *View) tagGroupMenu() []core.MenuItem {
 func (v *View) stashGroupMenu() []core.MenuItem {
 	can := v.canSync()
 	g := &menuGroups{}
-	g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
-	if len(v.repo.stashes) > 0 {
-		latest := v.repo.stashes[0]
-		g.item(v.text("stash_apply_latest"), !can, func() { v.openApplyStash(latest) })
-		g.item(v.text("stash_pop_latest"), !can, func() { v.popStash(latest) })
+	if !v.opts.ReadOnly {
+		g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+		if len(v.repo.stashes) > 0 {
+			latest := v.repo.stashes[0]
+			g.item(v.text("stash_apply_latest"), !can, func() { v.openApplyStash(latest) })
+			g.item(v.text("stash_pop_latest"), !can, func() { v.popStash(latest) })
+			g.group()
+			g.item(v.text("stash_clear_all"), !can, v.openClearStashes)
+		}
 		g.group()
-		g.item(v.text("stash_clear_all"), !can, v.openClearStashes)
 	}
-	g.group()
 	g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
 	return g.items
 }
@@ -144,28 +152,32 @@ func (v *View) remoteMenu(cx *core.Scope, remote string) []core.MenuItem {
 	can := v.canSync()
 	args := map[string]any{"Remote": remote}
 	g := &menuGroups{}
-	g.item(v.textf("remote_fetch", args), !can, func() { v.fetchRemotes([]string{remote}) })
-	g.item(v.textf("remote_prune", args), !can, func() {
-		v.run(opFetch, v.text("remote_prune_failed"), func(git Git, p string) error {
-			return git.PruneRemote(p, remote)
+	if !v.opts.ReadOnly {
+		g.item(v.textf("remote_fetch", args), !can, func() { v.fetchRemotes([]string{remote}) })
+		g.item(v.textf("remote_prune", args), !can, func() {
+			v.run(opFetch, v.text("remote_prune_failed"), func(git Git, p string) error {
+				return git.PruneRemote(p, remote)
+			})
 		})
-	})
-	g.item(v.textf("remote_edit", args), !can, func() { v.openRemoteDialog(remote) })
-	g.item(v.textf("remote_delete", args), !can, func() {
-		v.remoteDeletion = remoteDeletion{open: true, name: remote}
-		v.invalidate()
-	})
-	g.group()
-	automatic := v.autoFetch(remote)
-	g.check(v.textf("remote_auto_fetch", args), automatic, false, func() { v.setAutoFetch(remote, !automatic) })
+		g.item(v.textf("remote_edit", args), !can, func() { v.openRemoteDialog(remote) })
+		g.item(v.textf("remote_delete", args), !can, func() {
+			v.remoteDeletion = remoteDeletion{open: true, name: remote}
+			v.invalidate()
+		})
+		g.group()
+		automatic := v.autoFetch(remote)
+		g.check(v.textf("remote_auto_fetch", args), automatic, false, func() { v.setAutoFetch(remote, !automatic) })
+	}
 	url := v.repo.remoteURLs[remote]
 	if repo, ok := hostingRepoForURL(url); ok {
 		g.group()
 		g.item(v.viewOnProviderLabel(repo), false, func() { v.openURL(cx, repo.HomeURL()) })
 		g.item(v.text("prs_menu"), !v.available(), func() { v.openPRsDialogFor(remote, repo, false, "") })
 	}
-	g.group()
-	g.item(v.text("remote_add"), !can, func() { v.openRemoteDialog("") })
+	if !v.opts.ReadOnly {
+		g.group()
+		g.item(v.text("remote_add"), !can, func() { v.openRemoteDialog("") })
+	}
 	g.group()
 	copyItems := []core.MenuItem{
 		{Label: v.text("remote_copy_name"), OnSelect: func() { cx.SetClipboard(remote) }},

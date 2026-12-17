@@ -110,8 +110,11 @@ func (g *menuGroups) check(label string, checked, disabled bool, fn func()) {
 	g.items = append(g.items, core.MenuItem{Label: label, Checkable: true, Checked: checked, Disabled: disabled, OnSelect: fn})
 }
 
-// submenu adds a submenu of items.
+// submenu adds a submenu of items, omitting it when items is empty.
 func (g *menuGroups) submenu(label string, disabled bool, items []core.MenuItem) {
+	if len(items) == 0 {
+		return
+	}
 	g.separate()
 	g.items = append(g.items, core.MenuItem{Label: label, Disabled: disabled, Items: items})
 }

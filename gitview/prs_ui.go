@@ -285,14 +285,18 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 						row(8, ui.Spacer{}, submitBtn),
 					}}
 				}
-				toolbar := row(6,
-					ui.Button{Text: v.text("pr_create_btn"), Icon: lucide.Plus, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, TestID: "pr-create-toggle",
-						OnPress: func() { d.creating = true; d.createErr = ""; v.invalidate() }},
+				var toolbarItems []core.Node
+				if !v.opts.ReadOnly {
+					toolbarItems = append(toolbarItems, ui.Button{Text: v.text("pr_create_btn"), Icon: lucide.Plus, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, TestID: "pr-create-toggle",
+						OnPress: func() { d.creating = true; d.createErr = ""; v.invalidate() }})
+				}
+				toolbarItems = append(toolbarItems,
 					ui.Button{Text: v.text("pr_open_list_web"), Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "pr-open-web",
 						OnPress: func() { v.openURL(cx, client.ListPRsURL()) }},
 					ui.Spacer{},
 					v.iconButton(v.text("refresh"), lucide.RefreshCw, 26, nil, v.is(func() bool { return d.loading }), v.reloadPRs, "pr-refresh"),
 				)
+				toolbar := row(6, toolbarItems...)
 				if d.loading {
 					return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: []core.Node{toolbar, hairline(cx), centered(busyNote(cx, v.text("loading_changes")))}}
 				}
@@ -341,7 +345,7 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 					info := column(2, titleLine, line(meta, 11.5, ui.Regular, colors.Muted))
 					info.Style.FlexGrow, info.Style.FlexShrink, info.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 					actions := []core.Node{}
-					if hosting.PRCheckoutRef(d.repo.Provider, pr.Number) != "" {
+					if !v.opts.ReadOnly && hosting.PRCheckoutRef(d.repo.Provider, pr.Number) != "" {
 						actions = append(actions, ui.Button{
 							Text: v.text("pr_checkout"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
 							TestID:   "pr-checkout-" + strconv.Itoa(pr.Number),

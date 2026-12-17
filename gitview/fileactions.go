@@ -151,28 +151,30 @@ func (v *View) allFilesMenu(cx *core.Scope, p *filePane, area Area, key string) 
 	// 1. Open / Reveal / Save as… / External tools.
 	v.fileOpenActions(g, p, files, dir, true, !p.browse)
 	// 2. Reset File to / Apply File from Stash.
-	switch p {
-	case v.history.changes:
-		g.group()
-		v.restoreItems(g, v.history.selected, files, dir, false)
-	case v.history.files:
-		g.group()
-		v.restoreItems(g, v.history.selected, files, dir, true)
-	case v.stashFiles:
-		if one && v.stash != "" {
-			f := files[0]
+	if !v.opts.ReadOnly {
+		switch p {
+		case v.history.changes:
 			g.group()
-			g.item(v.text("stash_apply_file"), !v.canSync(), func() { v.applyStashFile(v.stash, f) })
+			v.restoreItems(g, v.history.selected, files, dir, false)
+		case v.history.files:
+			g.group()
+			v.restoreItems(g, v.history.selected, files, dir, true)
+		case v.stashFiles:
+			if one && v.stash != "" {
+				f := files[0]
+				g.group()
+				g.item(v.text("stash_apply_file"), !v.canSync(), func() { v.applyStashFile(v.stash, f) })
+			}
+		case v.compare.files:
+			g.group()
+			v.compareRestoreItems(g, files, dir)
 		}
-	case v.compare.files:
-		g.group()
-		v.compareRestoreItems(g, files, dir)
 	}
 	// 3. Show in Files (Changes only) / File History… / Blame….
 	g.group()
 	v.fileHistoryActions(g, p, files, dir, p == v.history.changes)
 	// 4. LFS lock/unlock when repo uses LFS.
-	if one && dir == "" && v.repo.usesLFS {
+	if !v.opts.ReadOnly && one && dir == "" && v.repo.usesLFS {
 		g.group()
 		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
 		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
