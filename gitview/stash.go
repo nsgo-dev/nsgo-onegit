@@ -411,21 +411,29 @@ func (v *View) stashRows(cx *core.Scope, stashes []Stash) []core.Node {
 	var rows []core.Node
 	for _, item := range stashes {
 		s := item
+		activate := func() { v.openApplyStash(s) }
+		if v.opts.ReadOnly {
+			activate = nil
+		}
 		rows = append(rows, v.treeItem(cx, s.Message, s.Name+"  "+s.Date.Local().Format("2006-01-02 15:04"), 0,
 			func() bool { return v.section == sectionStash && v.stash == s.Hash }, nil,
 			func() { v.showStash(s.Hash) },
-			func() { v.openApplyStash(s) },
+			activate,
 			func() []core.MenuItem {
 				g := &menuGroups{}
 				can := v.canSync()
-				g.item(v.text("stash_apply_menu"), !can, func() { v.openApplyStash(s) })
-				g.item(v.text("stash_pop_menu"), !can, func() { v.popStash(s) })
-				g.item(v.text("stash_create_branch"), !can, func() { v.openStashBranch(s) })
-				g.group()
-				g.item(v.text("stash_rename"), !can, func() { v.openRenameStash(s) })
+				if !v.opts.ReadOnly {
+					g.item(v.text("stash_apply_menu"), !can, func() { v.openApplyStash(s) })
+					g.item(v.text("stash_pop_menu"), !can, func() { v.popStash(s) })
+					g.item(v.text("stash_create_branch"), !can, func() { v.openStashBranch(s) })
+					g.group()
+					g.item(v.text("stash_rename"), !can, func() { v.openRenameStash(s) })
+				}
 				g.item(v.text("ref_save_patch"), !can, func() { v.saveStashPatch(s) })
-				g.group()
-				g.item(v.text("stash_delete_menu"), !can, func() { v.openDeleteStash(s) })
+				if !v.opts.ReadOnly {
+					g.group()
+					g.item(v.text("stash_delete_menu"), !can, func() { v.openDeleteStash(s) })
+				}
 				v.customCommandItems(g, []string{"stash"}, CustomCommandContext{
 					WorktreePath: v.path,
 					Branch:       v.tracking.Branch,

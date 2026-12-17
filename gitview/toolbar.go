@@ -193,25 +193,29 @@ func (v *View) toolbarToolsButton(cx *core.Scope) core.Node {
 // repoActionsMenu builds the unified Repository Actions popup menu.
 func (v *View) repoActionsMenu() []core.MenuItem {
 	g := &menuGroups{}
-	gfLabel := v.text("gitflow_menu")
-	if !v.repo.gitFlowInit {
-		gfLabel = v.text("gitflow_init_menu")
+	if !v.opts.ReadOnly {
+		gfLabel := v.text("gitflow_menu")
+		if !v.repo.gitFlowInit {
+			gfLabel = v.text("gitflow_init_menu")
+		}
+		g.item(gfLabel, !v.canSync(), v.openGitFlow)
 	}
-	g.item(gfLabel, !v.canSync(), v.openGitFlow)
 	g.item(v.text("lfs_menu"), false, v.openLFSDialog)
 	_, _, hasHost := v.defaultHostingRemote()
 	g.item(v.text("prs_menu"), !hasHost, v.openPRsDialog)
 	g.item(v.text("stats_menu"), false, v.openStatsDialog)
-	if v.repo.operation.Kind == OperationBisect || v.repo.bisect.Active {
-		g.item(v.text("bisect_reset_menu"), !v.canSync(), v.bisectReset)
-	} else {
-		g.item(v.text("bisect_start_menu"), !v.canSync() || v.repo.head == "", func() {
-			target := v.repo.head
-			if v.section == sectionCommits && v.history.selected != "" {
-				target = v.history.selected
-			}
-			v.startBisect(target)
-		})
+	if !v.opts.ReadOnly {
+		if v.repo.operation.Kind == OperationBisect || v.repo.bisect.Active {
+			g.item(v.text("bisect_reset_menu"), !v.canSync(), v.bisectReset)
+		} else {
+			g.item(v.text("bisect_start_menu"), !v.canSync() || v.repo.head == "", func() {
+				target := v.repo.head
+				if v.section == sectionCommits && v.history.selected != "" {
+					target = v.history.selected
+				}
+				v.startBisect(target)
+			})
+		}
 	}
 	v.customCommandItems(g, []string{"repository"}, CustomCommandContext{
 		WorktreePath: v.path,
@@ -219,7 +223,9 @@ func (v *View) repoActionsMenu() []core.MenuItem {
 	})
 	g.group()
 	g.item(v.text("activity_menu"), false, v.openActivityDialog)
-	g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+	if !v.opts.ReadOnly {
+		g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+	}
 	return g.items
 }
 

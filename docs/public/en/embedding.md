@@ -46,7 +46,7 @@ Colors follow your NSGo theme. `Options.Language` picks English or Chinese strin
 | `OpenFile`, `RevealFile`, `OpenInEditor`, `OpenInTerminal`, `OpenURL` | Open files, folders and links |
 | `OpenExternalDiff`, `OpenExternalMerge` | Hand diffs and conflicts to external tools |
 | `CustomCommands`, `RunCustomCommand` | Add your commands to commit, ref, stash and file menus |
-| `HideToolbarStash`, `HideCurrentChanges`, `CompactCommitRows` | Omit Stash from the sync toolbar, hide the Current changes entry and `⌘1` shortcut, or use compact commit rows (avatar with tooltip and time, uncapped ref pills) |
+| `HideToolbarStash`, `HideCurrentChanges`, `CompactCommitRows`, `ReadOnly` | Omit Stash from the sync toolbar, hide the Current changes entry and `⌘1` shortcut, use compact commit rows, or disable repository-mutating actions outside the sync toolbar |
 
 Every hook is optional. Leaving one nil hides its actions, or falls back to NSGo's platform behavior.
 

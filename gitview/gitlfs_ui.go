@@ -237,10 +237,12 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 					if len(rows) == 0 {
 						rows = append(rows, muted(cx, v.text("lfs_no_files"), 12.5))
 					}
-					return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: []core.Node{
-						actions,
-						ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 6, Padding: core.All(4)}, Children: rows},
-					}}
+					var fileChildren []core.Node
+					if !v.opts.ReadOnly {
+						fileChildren = append(fileChildren, actions)
+					}
+					fileChildren = append(fileChildren, ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 6, Padding: core.All(4)}, Children: rows})
+					return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: fileChildren}
 				case lfsTabLocks:
 					var rows []core.Node
 					for i, l := range d.locks {
@@ -257,7 +259,11 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 							TestID:   "lfs-force-unlock-" + strconv.Itoa(idx),
 							Disabled: v.is(func() bool { return !v.canSync() }),
 							OnPress:  func() { v.lfsUnlockFile(lock.Path, true) }}
-						rows = append(rows, row(6, ui.Icon(lucide.Lock, 13, colors.Warn), p, owner, unlockBtn, forceBtn))
+						lockItems := []core.Node{ui.Icon(lucide.Lock, 13, colors.Warn), p, owner}
+						if !v.opts.ReadOnly {
+							lockItems = append(lockItems, unlockBtn, forceBtn)
+						}
+						rows = append(rows, row(6, lockItems...))
 					}
 					if len(rows) == 0 {
 						rows = append(rows, muted(cx, v.text("lfs_no_locks"), 12.5))
@@ -285,7 +291,11 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 									return c.Untrack(context.Background(), path, p)
 								})
 							}}
-						rows = append(rows, row(8, label, untrack))
+						if v.opts.ReadOnly {
+							rows = append(rows, row(8, label))
+						} else {
+							rows = append(rows, row(8, label, untrack))
+						}
 					}
 					if len(rows) == 0 {
 						rows = append(rows, muted(cx, v.text("lfs_no_patterns"), 12.5))
@@ -294,10 +304,12 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 					if d.err != "" {
 						errNode = dialogNote(d.err, 12, colors.Danger)
 					}
-					return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: []core.Node{
-						addRow, errNode,
-						ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 4, Padding: core.All(4)}, Children: rows},
-					}}
+					var patChildren []core.Node
+					if !v.opts.ReadOnly {
+						patChildren = append(patChildren, addRow)
+					}
+					patChildren = append(patChildren, errNode, ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 4, Padding: core.All(4)}, Children: rows})
+					return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: patChildren}
 				}
 			})
 			return []core.Node{header, hairline(cx), content}

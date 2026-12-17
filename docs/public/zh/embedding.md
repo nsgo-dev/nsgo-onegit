@@ -46,7 +46,7 @@ func Root(cx *core.Scope) core.Node {
 | `OpenFile`、`RevealFile`、`OpenInEditor`、`OpenInTerminal`、`OpenURL` | 打开文件、文件夹和链接 |
 | `OpenExternalDiff`、`OpenExternalMerge` | 把差异和冲突交给外部工具 |
 | `CustomCommands`、`RunCustomCommand` | 把你的命令加入提交、引用、贮藏和文件菜单 |
-| `HideToolbarStash`、`HideCurrentChanges`、`CompactCommitRows` | 隐藏同步工具栏中的贮藏按钮、隐藏当前更改条目和 `⌘1` 快捷键，或使用紧凑提交行（头像加提示与时间、不截断引用标签） |
+| `HideToolbarStash`、`HideCurrentChanges`、`CompactCommitRows`、`ReadOnly` | 隐藏同步工具栏中的贮藏按钮、隐藏当前更改条目和 `⌘1` 快捷键、使用紧凑提交行，或禁用同步工具栏之外的仓库修改操作 |
 
 所有钩子都是可选的。留空会隐藏对应的操作，或回退到 NSGo 的平台行为。
 

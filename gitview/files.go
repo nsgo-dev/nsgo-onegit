@@ -683,7 +683,7 @@ func (v *View) diffPaneMenu(cx *core.Scope, p *filePane) []core.MenuItem {
 	f := p.file
 	files := []FileChange{f}
 	g := &menuGroups{}
-	if p == v.current && f.Area != AreaAll {
+	if !v.opts.ReadOnly && p == v.current && f.Area != AreaAll {
 		can := v.canStage()
 		if f.Area == AreaStaged {
 			g.shortcut(v.text("unstage_change"), "mod+shift+s", !can, func() { v.stageFiles(f.Area, files) })

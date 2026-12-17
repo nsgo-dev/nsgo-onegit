@@ -153,6 +153,10 @@ type Options struct {
 	// timestamp) and removes the ref pills' max width so graph, badges and
 	// subject share the remaining width.
 	CompactCommitRows bool
+	// ReadOnly hides and disables repository-mutating actions across menus,
+	// row activations and shortcuts while keeping the host-shown sync toolbar
+	// (Fetch, Pull, Push) and all read-only browsing/copy/inspection actions.
+	ReadOnly bool
 	// saveFile injects a save handler in tests so they never open the native
 	// save dialog.
 	saveFile func(title, name string, data []byte) (string, error)
@@ -1130,22 +1134,24 @@ func (v *View) render(cx *core.Scope) core.Node {
 		v.revealCommit(v.repo.head)
 		v.invalidate()
 	})
-	cx.OnKeyWith("mod+shift+b", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		if !v.canSync() {
-			return
-		}
-		if t, ok := v.selectedOrHeadTarget(); ok {
-			v.openRefAction(opBranch, t)
-		}
-	})
-	cx.OnKeyWith("mod+shift+g", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		if !v.canSync() {
-			return
-		}
-		if t, ok := v.selectedOrHeadTarget(); ok {
-			v.openRefAction(opTag, t)
-		}
-	})
+	if !v.opts.ReadOnly {
+		cx.OnKeyWith("mod+shift+b", core.KeyOptions{When: core.KeyNotEditing}, func() {
+			if !v.canSync() {
+				return
+			}
+			if t, ok := v.selectedOrHeadTarget(); ok {
+				v.openRefAction(opBranch, t)
+			}
+		})
+		cx.OnKeyWith("mod+shift+g", core.KeyOptions{When: core.KeyNotEditing}, func() {
+			if !v.canSync() {
+				return
+			}
+			if t, ok := v.selectedOrHeadTarget(); ok {
+				v.openRefAction(opTag, t)
+			}
+		})
+	}
 	language := core.NewMemo(cx, func() string { v.track(); return v.opts.Language })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		// The words change with the language, which builds the view again.
@@ -1314,14 +1320,18 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 				staged := areaFiles(v.current, AreaStaged)
 				canStage := v.canStage()
 				g := &menuGroups{}
-				g.item(v.text("stage_all"), !canStage || len(unstaged) == 0, func() { v.stageFiles(AreaUnstaged, unstaged) })
-				g.item(v.text("unstage_all"), !canStage || len(staged) == 0, func() { v.stageFiles(AreaStaged, staged) })
-				g.item(v.text("discard_all"), !canStage || len(unstaged) == 0, func() { v.askDiscard(unstaged) })
-				g.group()
-				g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+				if !v.opts.ReadOnly {
+					g.item(v.text("stage_all"), !canStage || len(unstaged) == 0, func() { v.stageFiles(AreaUnstaged, unstaged) })
+					g.item(v.text("unstage_all"), !canStage || len(staged) == 0, func() { v.stageFiles(AreaStaged, staged) })
+					g.item(v.text("discard_all"), !canStage || len(unstaged) == 0, func() { v.askDiscard(unstaged) })
+					g.group()
+					g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+				}
 				g.item(v.text("save_unstaged_patch"), !canStage || len(unstaged) == 0, func() { v.saveWorktreePatch(false, nil, "unstaged.patch") })
 				g.item(v.text("save_staged_patch"), !canStage || len(staged) == 0, func() { v.saveWorktreePatch(true, nil, "staged.patch") })
-				g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+				if !v.opts.ReadOnly {
+					g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+				}
 				g.group()
 				g.item(v.text("refresh"), false, v.Reload)
 				return g.items
@@ -1356,11 +1366,15 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 				g.item(v.text("clear_ref_filters"), false, v.clearRefFilters)
 			}
 			g.group()
-			g.item(v.text("fetch_menu"), !v.canSync(), v.openFetch)
-			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
-			g.item(v.text("submodule_add"), !v.canSync(), v.openAddSubmodule)
+			if !v.opts.ReadOnly {
+				g.item(v.text("fetch_menu"), !v.canSync(), v.openFetch)
+				g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+				g.item(v.text("submodule_add"), !v.canSync(), v.openAddSubmodule)
+			}
 			g.item(v.text("stats_menu"), !v.available(), v.openStatsDialog)
-			g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+			if !v.opts.ReadOnly {
+				g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+			}
 			g.group()
 			g.check(v.text("hide_tags"), v.tagsHidden(), false, func() { v.setTagsHidden(!v.tagsHidden()) })
 			g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
@@ -1443,7 +1457,9 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 			func() bool { return false }, nil, func(core.PressEvent) { v.openPRsDialog() }, func() []core.MenuItem {
 				g := &menuGroups{}
 				g.item(v.text("prs_open_menu"), !v.available(), v.openPRsDialog)
-				g.item(v.createPRLabel(repo), !v.available(), func() { v.openCreatePRDialog(remote, repo, v.tracking.Branch) })
+				if !v.opts.ReadOnly {
+					g.item(v.createPRLabel(repo), !v.available(), func() { v.openCreatePRDialog(remote, repo, v.tracking.Branch) })
+				}
 				if listURL := repo.ListPRsURL(); listURL != "" {
 					g.group()
 					g.item(v.text("pr_open_list_web"), false, func() { v.openURL(cx, listURL) })
@@ -1458,16 +1474,18 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 				can := v.canSync()
 				g := &menuGroups{}
 				g.item(v.text("lfs_open_menu"), !v.available(), v.openLFSDialog)
-				g.group()
-				g.item(v.text("lfs_pull_menu"), !can, func() {
-					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Pull(context.Background(), p) })
-				})
-				g.item(v.text("lfs_fetch_menu"), !can, func() {
-					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Fetch(context.Background(), p) })
-				})
-				g.item(v.text("lfs_prune_menu"), !can, func() {
-					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Prune(context.Background(), p) })
-				})
+				if !v.opts.ReadOnly {
+					g.group()
+					g.item(v.text("lfs_pull_menu"), !can, func() {
+						v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Pull(context.Background(), p) })
+					})
+					g.item(v.text("lfs_fetch_menu"), !can, func() {
+						v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Fetch(context.Background(), p) })
+					})
+					g.item(v.text("lfs_prune_menu"), !can, func() {
+						v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Prune(context.Background(), p) })
+					})
+				}
 				return g.items
 			}, "ref-git-lfs"))
 	}
@@ -1758,7 +1776,7 @@ func (v *View) refFolderMenu(cx *core.Scope, group string, folder *refNode) []co
 	g := &menuGroups{}
 	g.item(v.text("expand_all"), false, func() { v.setFolderDisclosures(group, []*refNode{folder}, true) })
 	g.item(v.text("collapse_all"), false, func() { v.setFolderDisclosures(group, []*refNode{folder}, false) })
-	if group == "branches" {
+	if group == "branches" && !v.opts.ReadOnly {
 		leaves := refLeaves(folder.children)
 		pre := map[string]bool{}
 		for _, leaf := range leaves {
@@ -1874,21 +1892,23 @@ func (v *View) worktreeMenu(cx *core.Scope, g *menuGroups, w Checkout) {
 	if v.opts.OpenInEditor != nil {
 		m.item(v.text("open_in_editor"), false, func() { go v.opts.OpenInEditor(w.Path) })
 	}
-	m.group()
-	if w.Locked {
-		m.item(v.text("worktree_unlock"), !can || isMain, func() {
-			v.run(OpWorktree, v.text("worktree_unlock_failed"), func(git Git, p string) error {
-				return git.UnlockWorktree(p, w.Path)
+	if !v.opts.ReadOnly {
+		m.group()
+		if w.Locked {
+			m.item(v.text("worktree_unlock"), !can || isMain, func() {
+				v.run(OpWorktree, v.text("worktree_unlock_failed"), func(git Git, p string) error {
+					return git.UnlockWorktree(p, w.Path)
+				})
 			})
-		})
-	} else {
-		m.item(v.text("worktree_lock"), !can || isMain, func() {
-			v.run(OpWorktree, v.text("worktree_lock_failed"), func(git Git, p string) error {
-				return git.LockWorktree(p, w.Path)
+		} else {
+			m.item(v.text("worktree_lock"), !can || isMain, func() {
+				v.run(OpWorktree, v.text("worktree_lock_failed"), func(git Git, p string) error {
+					return git.LockWorktree(p, w.Path)
+				})
 			})
-		})
+		}
+		m.item(v.text("worktree_remove"), !can || isMain, func() { v.openRemoveWorktree(w.Path) })
 	}
-	m.item(v.text("worktree_remove"), !can || isMain, func() { v.openRemoveWorktree(w.Path) })
 	m.group()
 	m.item(v.text("copy_worktree_path"), false, func() { cx.SetClipboard(w.Path) })
 	g.submenu(v.textf("worktree_submenu", map[string]any{"Worktree": v.worktreeName(w.Path)}), false, m.items)

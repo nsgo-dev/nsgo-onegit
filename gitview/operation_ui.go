@@ -60,7 +60,11 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 			Disabled: disabled, OnPress: func() { v.bisectMark("skip", "") }}
 		resetBtn := ui.Button{Text: v.text("bisect_reset"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-reset",
 			Disabled: disabled, OnPress: v.bisectReset}
-		bar := row(6, ui.Icon(lucide.Bug, 15, colors.Accent), label, hint, goodBtn, badBtn, skipBtn, resetBtn)
+		barItems := []core.Node{ui.Icon(lucide.Bug, 15, colors.Accent), label, hint}
+		if !v.opts.ReadOnly {
+			barItems = append(barItems, goodBtn, badBtn, skipBtn, resetBtn)
+		}
+		bar := row(6, barItems...)
 		bar.TestID = "bisect-banner"
 		bar.Style.Padding = core.Symmetric(6, 8)
 		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Accent(), 0.12)} }
@@ -94,7 +98,11 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 				v.abortingOperation = true
 				v.invalidate()
 			}}
-		bar := row(8, ui.Icon(lucide.TriangleAlert, 15, colors.Warn), label, message, continueButton, abortButton)
+		barItems := []core.Node{ui.Icon(lucide.TriangleAlert, 15, colors.Warn), label, message}
+		if !v.opts.ReadOnly {
+			barItems = append(barItems, continueButton, abortButton)
+		}
+		bar := row(8, barItems...)
 		bar.Style.Padding = core.Symmetric(6, 8)
 		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.12)} }
 		edge := core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.35)} }}
