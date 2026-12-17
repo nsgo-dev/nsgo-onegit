@@ -141,6 +141,18 @@ type Options struct {
 	CustomCommands func(target string) []CustomCommandItem
 	// RunCustomCommand runs the chosen custom command with its target context.
 	RunCustomCommand func(id string, ctx CustomCommandContext)
+	// HideToolbarStash omits the Stash segment from Toolbar and ToolbarCompact,
+	// leaving Fetch, Pull and Push.
+	HideToolbarStash bool
+	// HideCurrentChanges hides the Current changes entry, section and mod+1
+	// shortcut, keeping the view on history when the host shows working-tree
+	// changes elsewhere.
+	HideCurrentChanges bool
+	// CompactCommitRows omits the author name and short SHA columns from
+	// commit graph rows (keeping the avatar with an author tooltip and the
+	// timestamp) and removes the ref pills' max width so graph, badges and
+	// subject share the remaining width.
+	CompactCommitRows bool
 	// saveFile injects a save handler in tests so they never open the native
 	// save dialog.
 	saveFile func(title, name string, data []byte) (string, error)
@@ -253,8 +265,12 @@ type View struct {
 	state   State
 	// rev counts the changes the view shows and edits the changes its
 	// dialogs' fields make, while the view is built; cx is where it is.
-	rev, edits *core.Signal[int]
-	cx         *core.Scope
+	// dialogsHost counts mounted Dialogs() nodes, mirrored to dialogsMounted
+	// so Node omits its inline copy while the host mounts Dialogs externally.
+	rev, edits     *core.Signal[int]
+	dialogsMounted *core.Signal[int]
+	dialogsHost    int
+	cx             *core.Scope
 	// path is the worktree shown.
 	path    string
 	section section
@@ -452,7 +468,7 @@ func (v *View) SetPath(path string) {
 	v.autoFetchPending = path != ""
 	v.clearFiles(v.current, "")
 	v.current.key = ""
-	v.seekChanges = true
+	v.seekChanges = !v.opts.HideCurrentChanges
 	v.clearHistory()
 	v.ref = ""
 	v.clearStash()
@@ -756,7 +772,7 @@ func (v *View) seekSection() bool {
 	}
 	v.seekChanges = false
 	want := sectionCommits
-	if v.current.err == "" && len(v.current.changes.Files) > 0 {
+	if !v.opts.HideCurrentChanges && v.current.err == "" && len(v.current.changes.Files) > 0 {
 		want = sectionChanges
 	}
 	if v.section == want {
@@ -1031,10 +1047,39 @@ func (v *View) Bind(cx *core.Scope) {
 	}
 	v.cx = cx
 	v.rev, v.edits = core.NewSignal(cx, 0), core.NewSignal(cx, 0)
+	v.dialogsMounted = core.NewSignal(cx, v.dialogsHost)
 	cx.Cleanup(func() {
 		if v.cx == cx {
-			v.rev, v.edits, v.cx = nil, nil, nil
+			v.rev, v.edits, v.dialogsMounted, v.cx = nil, nil, nil, nil
 		}
+	})
+}
+
+// Dialogs mounts the view's modal dialogs independently of Node, so a host
+// that shows the toolbar while Node is unmounted can mount Dialogs once at its
+// window root. While Dialogs is mounted, Node omits its own copy.
+func (v *View) Dialogs() core.Node { return core.Func(v.renderDialogs) }
+
+func (v *View) renderDialogs(cx *core.Scope) core.Node {
+	v.Bind(cx)
+	v.dialogsHost++
+	if sig := v.dialogsMounted; sig != nil {
+		sig.Set(v.dialogsHost)
+	}
+	cx.Cleanup(func() {
+		v.dialogsHost--
+		if sig := v.dialogsMounted; sig != nil {
+			sig.Set(v.dialogsHost)
+		}
+	})
+	language := core.NewMemo(cx, func() string { v.track(); return v.opts.Language })
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		language.Get()
+		var node core.Node
+		cx.Untrack(func() {
+			node = core.Show{When: func() bool { v.track(); return v.path != "" }, Then: v.dialogs}
+		})
+		return node
 	})
 }
 
@@ -1046,20 +1091,22 @@ func (v *View) Node() core.Node { return core.Func(v.render) }
 func (v *View) render(cx *core.Scope) core.Node {
 	v.Bind(cx)
 	cx.OnKey("mod+shift+f", v.openHistorySearch)
-	cx.OnKeyWith("mod+1", core.KeyOptions{When: core.KeyAlways}, func() {
-		if v.path == "" {
-			return
-		}
-		if v.section == sectionChanges {
-			if v.commitInputRef != nil {
-				v.commitInputRef.Focus()
+	if !v.opts.HideCurrentChanges {
+		cx.OnKeyWith("mod+1", core.KeyOptions{When: core.KeyAlways}, func() {
+			if v.path == "" {
+				return
 			}
-			return
-		}
-		v.section, v.seekChanges = sectionChanges, false
-		v.loadChanges()
-		v.targetChanged()
-	})
+			if v.section == sectionChanges {
+				if v.commitInputRef != nil {
+					v.commitInputRef.Focus()
+				}
+				return
+			}
+			v.section, v.seekChanges = sectionChanges, false
+			v.loadChanges()
+			v.targetChanged()
+		})
+	}
 	cx.OnKeyWith("mod+2", core.KeyOptions{When: core.KeyAlways}, func() {
 		if v.path == "" {
 			return
@@ -1106,7 +1153,16 @@ func (v *View) render(cx *core.Scope) core.Node {
 		var node core.Node
 		cx.Untrack(func() {
 			node = core.Show{When: func() bool { v.track(); return v.path != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.View{Style: ui.FillRest, Children: []core.Node{v.split(cx), v.dialogs(cx)}}
+				inlineDialogs := core.Show{
+					When: func() bool {
+						if v.dialogsMounted != nil {
+							return v.dialogsMounted.Get() == 0
+						}
+						return v.dialogsHost == 0
+					},
+					Then: v.dialogs,
+				}
+				return core.View{Style: ui.FillRest, Children: []core.Node{v.split(cx), inlineDialogs}}
 			}}
 		})
 		return node
@@ -1160,7 +1216,11 @@ func (v *View) sectionView(cx *core.Scope) core.Node {
 				case sectionCompare:
 					node = v.compareView(cx)
 				default:
-					node = v.filesView(cx, v.current, "")
+					if v.opts.HideCurrentChanges {
+						node = v.historyView(cx)
+					} else {
+						node = v.filesView(cx, v.current, "")
+					}
 				}
 			})
 			return node
@@ -1194,8 +1254,10 @@ func (v *View) refsKey() string {
 	var b strings.Builder
 	fmt.Fprint(&b, v.opts.Language, v.path, "\x00", v.state.ShowReflog, len(v.repo.commits), v.compare.from != "", "\x00", v.refFilter, "\x00")
 	fmt.Fprint(&b, v.state.BranchSortDate, v.state.RemoteBranchSortDate, v.state.TagSortDate, v.tagsHidden(), v.stashesHidden(), v.refFilters(), v.repo.usesLFS, v.repo.gitFlowInit, "\x00")
-	added, deleted := lineTotals(v.current.changes.Files)
-	fmt.Fprint(&b, added, ",", deleted, "\x00")
+	if !v.opts.HideCurrentChanges {
+		added, deleted := lineTotals(v.current.changes.Files)
+		fmt.Fprint(&b, added, ",", deleted, "\x00")
+	}
 	for _, list := range [][]*refNode{v.repo.refTrees.branches, v.repo.refTrees.remotes, v.repo.refTrees.tags} {
 		for _, n := range refLeaves(list) {
 			fmt.Fprint(&b, n.path, " ", n.hash, " ", n.upstream, n.ahead, ",", n.behind, "\n")
@@ -1241,28 +1303,30 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 	trees, query := v.repo.refTrees, strings.TrimSpace(v.refFilter)
 	var nodes []core.Node
 	found := false
-	nodes = append(nodes, v.sidebarItem(cx, v.text("current_changes"), lucide.FileDiff,
-		func() bool { return v.section == sectionChanges }, lineCounts(cx, v.current.changes.Files), func(core.PressEvent) {
-			v.section, v.seekChanges = sectionChanges, false
-			v.loadChanges()
-			v.targetChanged()
-		}, func() []core.MenuItem {
-			unstaged := areaFiles(v.current, AreaUnstaged)
-			staged := areaFiles(v.current, AreaStaged)
-			canStage := v.canStage()
-			g := &menuGroups{}
-			g.item(v.text("stage_all"), !canStage || len(unstaged) == 0, func() { v.stageFiles(AreaUnstaged, unstaged) })
-			g.item(v.text("unstage_all"), !canStage || len(staged) == 0, func() { v.stageFiles(AreaStaged, staged) })
-			g.item(v.text("discard_all"), !canStage || len(unstaged) == 0, func() { v.askDiscard(unstaged) })
-			g.group()
-			g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
-			g.item(v.text("save_unstaged_patch"), !canStage || len(unstaged) == 0, func() { v.saveWorktreePatch(false, nil, "unstaged.patch") })
-			g.item(v.text("save_staged_patch"), !canStage || len(staged) == 0, func() { v.saveWorktreePatch(true, nil, "staged.patch") })
-			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
-			g.group()
-			g.item(v.text("refresh"), false, v.Reload)
-			return g.items
-		}, "current-changes"))
+	if !v.opts.HideCurrentChanges {
+		nodes = append(nodes, v.sidebarItem(cx, v.text("current_changes"), lucide.FileDiff,
+			func() bool { return v.section == sectionChanges }, lineCounts(cx, v.current.changes.Files), func(core.PressEvent) {
+				v.section, v.seekChanges = sectionChanges, false
+				v.loadChanges()
+				v.targetChanged()
+			}, func() []core.MenuItem {
+				unstaged := areaFiles(v.current, AreaUnstaged)
+				staged := areaFiles(v.current, AreaStaged)
+				canStage := v.canStage()
+				g := &menuGroups{}
+				g.item(v.text("stage_all"), !canStage || len(unstaged) == 0, func() { v.stageFiles(AreaUnstaged, unstaged) })
+				g.item(v.text("unstage_all"), !canStage || len(staged) == 0, func() { v.stageFiles(AreaStaged, staged) })
+				g.item(v.text("discard_all"), !canStage || len(unstaged) == 0, func() { v.askDiscard(unstaged) })
+				g.group()
+				g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+				g.item(v.text("save_unstaged_patch"), !canStage || len(unstaged) == 0, func() { v.saveWorktreePatch(false, nil, "unstaged.patch") })
+				g.item(v.text("save_staged_patch"), !canStage || len(staged) == 0, func() { v.saveWorktreePatch(true, nil, "staged.patch") })
+				g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+				g.group()
+				g.item(v.text("refresh"), false, v.Reload)
+				return g.items
+			}, "current-changes"))
+	}
 	var count core.Node
 	if n := len(v.repo.commits); n > 0 {
 		count = line(strconv.Itoa(n), 11.5, ui.Regular, colors.Muted)
