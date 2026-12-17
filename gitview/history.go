@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/commitgraph"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -521,7 +522,7 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 				h.height = b.Size.Height
 				v.invalidate()
 			}
-		}, Children: []core.Node{list, hairline(cx), v.commitDetails(cx)}},
+		}, Children: []core.Node{list, v.commitDetailsSplitter(cx), v.commitDetails(cx)}},
 	}}
 }
 
@@ -629,6 +630,81 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		}
 		return b.String()
 	})
+	avatarNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		author.Get()
+		var node core.Node
+		cx.Untrack(func() { node = v.avatarStack(cx, at(), 16) })
+		return node
+	})
+	var trailing []core.Node
+	if v.opts.CompactCommitRows {
+		authorTip := func() string {
+			c := at()
+			if len(c.CoAuthors) == 0 {
+				return c.Author
+			}
+			names := make([]string, 0, 1+len(c.CoAuthors))
+			if c.Author != "" {
+				names = append(names, c.Author)
+			}
+			for _, p := range c.CoAuthors {
+				if p.Name != "" {
+					names = append(names, p.Name)
+				}
+			}
+			return strings.Join(names, ", ")
+		}
+		trailing = []core.Node{
+			ui.Tooltip{
+				TextFunc: authorTip,
+				TestID:   "commit-row-author-tooltip",
+				Style:    core.Style{FlexShrink: core.NoShrink},
+				Trigger:  avatarNode,
+			},
+			mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
+				core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums}),
+		}
+	} else {
+		trailing = []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
+				avatarNode,
+				core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
+					Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+			}},
+			mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
+			mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
+				core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums}),
+		}
+	}
+	rowChildren := append([]core.Node{
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			l := pills.Get()
+			if l.refs == "" && l.bisect == "" {
+				return nil
+			}
+			// Refs give way to the subject rather than hiding it.
+			var node core.Node
+			cx.Untrack(func() {
+				var items []core.Node
+				if l.bisect != "" {
+					items = append(items, v.bisectPill(cx, l.bisect))
+				}
+				if l.refs != "" {
+					items = append(items, v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)...)
+				}
+				pillsStyle := core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, Overflow: core.Hidden}
+				if !v.opts.CompactCommitRows {
+					pillsStyle.MaxWidth = core.Pt(320)
+				}
+				node = core.View{Style: pillsStyle, Children: items}
+			})
+			return node
+		}),
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
+			Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
+				return ui.Icon(lucide.CornerDownLeft, 12, colors.Faint)
+			}}}},
+	}, trailing...)
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			if c := core.Untracked(cx, at); c.Hash != "" {
@@ -645,45 +721,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 					return core.Style{Hover: &core.Style{Background: ui.Alpha(graphColor(item().Row.Line), 0.22)}}
 				}},
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
-				Gap: 6, Padding: core.Edges{Left: 4}}, Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					l := pills.Get()
-					if l.refs == "" && l.bisect == "" {
-						return nil
-					}
-					// Refs give way to the subject rather than hiding it.
-					var node core.Node
-					cx.Untrack(func() {
-						var items []core.Node
-						if l.bisect != "" {
-							items = append(items, v.bisectPill(cx, l.bisect))
-						}
-						if l.refs != "" {
-							items = append(items, v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)...)
-						}
-						node = core.View{Style: core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pt(320), Gap: 4, Overflow: core.Hidden},
-							Children: items}
-					})
-					return node
-				}),
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
-					Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
-						return ui.Icon(lucide.CornerDownLeft, 12, colors.Faint)
-					}}}},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						author.Get()
-						var node core.Node
-						cx.Untrack(func() { node = v.avatarStack(cx, at(), 16) })
-						return node
-					}),
-					core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
-						Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
-				}},
-				mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
-				mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
-					core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums}),
-			}},
+				Gap: 6, Padding: core.Edges{Left: 4}}, Children: rowChildren},
 		}}
 }
 
@@ -797,14 +835,56 @@ func headCommit(commits []Commit) string {
 	return ""
 }
 
+// commitDetailsSplitter sits on the boundary between the commit list and the
+// docked details panel: a plain hairline while collapsed, and a thin vertical
+// resize handle while expanded whose drag resizes the panel and whose double
+// click restores its default height.
+func (v *View) commitDetailsSplitter(cx *core.Scope) core.Node {
+	h := &v.history
+	open := core.NewMemo(cx, func() bool { v.track(); return h.open })
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		if !open.Get() {
+			return hairline(cx)
+		}
+		var start core.Points
+		return ui.ResizeHandle{
+			Axis:      base.Vertical,
+			Edge:      base.HandleCentered,
+			Thickness: 5,
+			Label:     v.text("commit_details"),
+			TestID:    "commit-details-splitter",
+			OnDragStart: func() {
+				start = h.panelHeight()
+			},
+			OnDragMove: func(offset core.Points) {
+				h.panel = start - offset
+				h.panel = h.panelHeight()
+				v.invalidate()
+			},
+			OnDragEnd: func(offset core.Points) {
+				h.panel = start - offset
+				h.panel = h.panelHeight()
+				v.state.DetailsHeight = float32(h.panel)
+				v.saveState()
+				v.invalidate()
+			},
+			OnDoublePress: func() {
+				h.panel = 0
+				v.state.DetailsHeight = 0
+				v.saveState()
+				v.invalidate()
+			},
+		}
+	})
+}
+
 // commitDetails is the docked bottom panel showing the selected commit's
 // message, changes or files below its header row. When collapsed, only the
-// header row shows; dragging the header row while expanded resizes the panel,
-// and a double click restores its default height.
+// header row shows.
 func (v *View) commitDetails(cx *core.Scope) core.Node {
 	h := &v.history
 	colors := ui.ColorsOf(cx)
-	tabs := ui.Tabs[int]{Variant: ui.TabsSegmented, Label: v.text("commit_details"), TestID: "detail-tabs",
+	tabs := ui.Tabs[int]{Variant: ui.TabsSegmented, Size: ui.SizeSmall, Label: v.text("commit_details"), TestID: "detail-tabs",
 		Options: []ui.Option[int]{{Value: detailMessage, Label: v.text("commit_message")}, {Value: detailChanges, Label: v.text("commit_changes")},
 			{Value: detailFiles, Label: v.text("commit_files")}},
 		Value: func() int { v.track(); return h.detail },
@@ -829,45 +909,14 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 			return v.text("expand_details")
 		},
 		Shortcut: "mod+shift+d",
-		Size:     28,
-		IconSize: 16,
+		Size:     24,
+		IconSize: 15,
 		TestID:   "toggle-details",
 		OnPress:  v.toggleDetails,
 	}
-	var start core.Points
 	bar := core.View{
-		TestID: "commit-details-header",
-		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.All(6), FlexShrink: core.NoShrink},
-		StyleFunc: func() core.Style {
-			v.track()
-			if h.open {
-				return core.Style{Cursor: core.CursorRowResize}
-			}
-			return core.Style{Cursor: core.CursorDefault}
-		},
-		OnPan: func(e core.PanEvent) {
-			if !h.open {
-				return
-			}
-			if e.Phase == core.GestureBegan {
-				start = h.panelHeight()
-			}
-			h.panel = start - e.Translation.Y
-			h.panel = h.panelHeight()
-			if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
-				v.state.DetailsHeight = float32(h.panel)
-				v.saveState()
-			}
-			v.invalidate()
-		},
-		OnPress: func(e core.PressEvent) {
-			if h.open && e.Clicks >= 2 {
-				h.panel = 0
-				v.state.DetailsHeight = 0
-				v.saveState()
-				v.invalidate()
-			}
-		},
+		TestID:   "commit-details-header",
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(3, 6), FlexShrink: core.NoShrink},
 		Children: []core.Node{tabs, ui.Spacer{}, toggle},
 	}
 	shown := core.NewMemo(cx, func() string {

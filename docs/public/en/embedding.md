@@ -27,7 +27,8 @@ func Root(cx *core.Scope) core.Node {
 
 - `New` takes `Options`; only `Dispatch` is required. Bind the view to a scope that outlives every place it shows, such as the window's.
 - Call `view.SetPath(dir)` when the user picks a worktree, and `SetPath("")` to clear it.
-- `Node` fills the space it is given. Place `ToolbarCompact` (Fetch, Pull, Push, Stash) and `ToolbarUtilities` (the Activity indicator and the **Repository Actions** menu) where they fit, typically in your title bar.
+- `Node` fills the space it is given. Place `ToolbarCompact` (Fetch, Pull, Push and, unless `HideToolbarStash` is set, Stash) and `ToolbarUtilities` (the Activity indicator and the **Repository Actions** menu) where they fit, typically in your title bar.
+- If your app shows the toolbar while `Node` is not mounted (such as across tabs), mount `view.Dialogs()` once at the window root; while it is mounted, `Node` omits its own copy.
 - The view never polls. Call `Reload` after changes it cannot know about, and `Close` when you discard it.
 
 Colors follow your NSGo theme. `Options.Language` picks English or Chinese strings, and `SetLanguage` changes them later.
@@ -45,6 +46,7 @@ Colors follow your NSGo theme. `Options.Language` picks English or Chinese strin
 | `OpenFile`, `RevealFile`, `OpenInEditor`, `OpenInTerminal`, `OpenURL` | Open files, folders and links |
 | `OpenExternalDiff`, `OpenExternalMerge` | Hand diffs and conflicts to external tools |
 | `CustomCommands`, `RunCustomCommand` | Add your commands to commit, ref, stash and file menus |
+| `HideToolbarStash`, `HideCurrentChanges`, `CompactCommitRows` | Omit Stash from the sync toolbar, hide the Current changes entry and `⌘1` shortcut, or use compact commit rows (avatar with tooltip and time, uncapped ref pills) |
 
 Every hook is optional. Leaving one nil hides its actions, or falls back to NSGo's platform behavior.
 

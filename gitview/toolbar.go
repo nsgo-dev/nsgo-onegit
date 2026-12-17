@@ -17,15 +17,23 @@ func (v *View) Toolbar(size core.Points) core.Node {
 	})
 }
 
-// ToolbarCompact renders ONLY the 4 primary Git sync actions (Fetch, Pull,
-// Push, Stash) inside one grounded segmented inset pill. When compact returns
-// true, action segments collapse to icon + count badge while keeping full
-// tooltips.
+// ToolbarCompact renders the primary Git sync actions (Fetch, Pull, Push and,
+// unless Options.HideToolbarStash is set, Stash) inside one grounded segmented
+// inset pill. When compact returns true, action segments collapse to icon +
+// count badge while keeping full tooltips.
 func (v *View) ToolbarCompact(cx *core.Scope, compact func() bool) core.Node {
 	v.Bind(cx)
 	colors := ui.ColorsOf(cx)
 	tr := func() Tracking { v.track(); return v.tracking }
 	isCompact := func() bool { return compact != nil && compact() }
+	actions := []core.Node{
+		v.toolbarAction(cx, opFetch, lucide.Download, v.text("fetch"), nil, v.canSync, v.openFetch, isCompact),
+		v.toolbarAction(cx, opPull, lucide.ArrowDownToLine, v.text("pull"), func() int { return tr().Behind }, v.canPull, v.openPullDialog, isCompact),
+		v.toolbarAction(cx, opPush, lucide.ArrowUpFromLine, v.text("push"), func() int { return tr().Ahead }, v.canSync, func() { v.openPush("") }, isCompact),
+	}
+	if !v.opts.HideToolbarStash {
+		actions = append(actions, v.toolbarAction(cx, opStash, lucide.Archive, v.text("stash"), nil, v.canStash, v.openStash, isCompact))
+	}
 	return core.View{
 		TestID:  "toolbar-sync-pill",
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
@@ -45,12 +53,7 @@ func (v *View) ToolbarCompact(cx *core.Scope, compact func() bool) core.Node {
 				BorderColor: colors.Line(),
 			}
 		},
-		Children: []core.Node{
-			v.toolbarAction(cx, opFetch, lucide.Download, v.text("fetch"), nil, v.canSync, v.openFetch, isCompact),
-			v.toolbarAction(cx, opPull, lucide.ArrowDownToLine, v.text("pull"), func() int { return tr().Behind }, v.canPull, v.openPullDialog, isCompact),
-			v.toolbarAction(cx, opPush, lucide.ArrowUpFromLine, v.text("push"), func() int { return tr().Ahead }, v.canSync, func() { v.openPush("") }, isCompact),
-			v.toolbarAction(cx, opStash, lucide.Archive, v.text("stash"), nil, v.canStash, v.openStash, isCompact),
-		},
+		Children: actions,
 	}
 }
 

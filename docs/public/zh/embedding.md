@@ -27,7 +27,8 @@ func Root(cx *core.Scope) core.Node {
 
 - `New` 接收 `Options`，只有 `Dispatch` 是必需的。把视图绑定到一个比它所有显示位置都长寿的作用域，例如窗口的作用域。
 - 用户选择 worktree 时调用 `view.SetPath(dir)`，用 `SetPath("")` 清空。
-- `Node` 填满给它的空间。把 `ToolbarCompact`（获取、拉取、推送、贮藏）和 `ToolbarUtilities`（活动指示器和 **仓库操作** 菜单）放在合适的位置，通常是标题栏。
+- `Node` 填满给它的空间。把 `ToolbarCompact`（获取、拉取、推送，以及未设置 `HideToolbarStash` 时的贮藏）和 `ToolbarUtilities`（活动指示器和 **仓库操作** 菜单）放在合适的位置，通常是标题栏。
+- 如果应用在未挂载 `Node` 时也显示工具栏（例如在多个标签页之间），可在窗口根部挂载一次 `view.Dialogs()`；挂载期间 `Node` 会省略自身副本。
 - 视图从不轮询。发生它无法得知的更改后调用 `Reload`，丢弃视图时调用 `Close`。
 
 颜色跟随你的 NSGo 主题。`Options.Language` 选择英文或中文文案，之后可用 `SetLanguage` 修改。
@@ -45,6 +46,7 @@ func Root(cx *core.Scope) core.Node {
 | `OpenFile`、`RevealFile`、`OpenInEditor`、`OpenInTerminal`、`OpenURL` | 打开文件、文件夹和链接 |
 | `OpenExternalDiff`、`OpenExternalMerge` | 把差异和冲突交给外部工具 |
 | `CustomCommands`、`RunCustomCommand` | 把你的命令加入提交、引用、贮藏和文件菜单 |
+| `HideToolbarStash`、`HideCurrentChanges`、`CompactCommitRows` | 隐藏同步工具栏中的贮藏按钮、隐藏当前更改条目和 `⌘1` 快捷键，或使用紧凑提交行（头像加提示与时间、不截断引用标签） |
 
 所有钩子都是可选的。留空会隐藏对应的操作，或回退到 NSGo 的平台行为。
 

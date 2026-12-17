@@ -85,6 +85,15 @@ func TestHistoryBottomPanelDockedLayoutAndInteraction(t *testing.T) {
 	if detailsCollapsedFrame.Size.Height > headerFrame.Size.Height+2 {
 		t.Fatalf("collapsed details height = %v, want header height %v", detailsCollapsedFrame.Size.Height, headerFrame.Size.Height)
 	}
+	if headerFrame.Size.Height > 36 {
+		t.Fatalf("details header height = %v, want compact <= 36", headerFrame.Size.Height)
+	}
+	if header.Style.Cursor == core.CursorRowResize {
+		t.Fatalf("collapsed header cursor = %v, must not be row-resize", header.Style.Cursor)
+	}
+	if app.Exists("id:commit-details-splitter") {
+		t.Fatal("commit-details-splitter should not be mounted while collapsed")
+	}
 
 	// Selecting another commit does NOT auto-expand the panel.
 	app.Press(commitRow("first commit"))
@@ -141,6 +150,34 @@ func TestHistoryBottomPanelDockedLayoutAndInteraction(t *testing.T) {
 		t.Fatalf("docked list height did not shrink when expanded: collapsed=%v expanded=%v", listCollapsedFrame.Size.Height, listExpandedFrame.Size.Height)
 	}
 
+	// Expanded cursor and resize: header and tabs keep default cursor; only the thin splitter edge has row-resize.
+	if got := app.Find("id:commit-details-header").Style.Cursor; got == core.CursorRowResize {
+		t.Fatalf("expanded header cursor = %v, must not be row-resize", got)
+	}
+	if got := app.Find("id:detail-tabs").Style.Cursor; got == core.CursorRowResize {
+		t.Fatalf("detail tabs cursor = %v, must not be row-resize", got)
+	}
+	splitter := app.Find("id:commit-details-splitter")
+	if splitter.Style.Cursor != core.CursorRowResize {
+		t.Fatalf("splitter cursor = %v, want %v", splitter.Style.Cursor, core.CursorRowResize)
+	}
+	if splitter.Frame.Size.Height > 6 {
+		t.Fatalf("splitter height = %v, want thin edge <= 6", splitter.Frame.Size.Height)
+	}
+	beforeDrag := app.Find("id:commit-details").Frame.Size.Height
+	app.Pan("id:commit-details-splitter", core.Point{Y: 60})
+	afterDrag := app.Find("id:commit-details").Frame.Size.Height
+	if afterDrag >= beforeDrag {
+		t.Fatalf("panning splitter down did not shrink details: before=%v after=%v", beforeDrag, afterDrag)
+	}
+	if saved.DetailsHeight != float32(afterDrag) {
+		t.Fatalf("persisted DetailsHeight = %v, want %v", saved.DetailsHeight, afterDrag)
+	}
+	app.DoublePress("id:commit-details-splitter")
+	if saved.DetailsHeight != 0 {
+		t.Fatalf("double-press splitter DetailsHeight = %v, want 0", saved.DetailsHeight)
+	}
+
 	// Selecting another commit while expanded keeps the panel expanded and updates its content.
 	app.Press("role:tab Commit")
 	app.WaitFor("id:commit-message-pane", time.Second)
@@ -192,4 +229,89 @@ func TestHistoryBottomPanelDockedLayoutAndInteraction(t *testing.T) {
 	if got := app2.Find("id:commit-details").Frame.Size.Height; got != 240 {
 		t.Fatalf("restored details height = %v, want 240", got)
 	}
+}
+
+func TestCommitRowDefaultAndCompactModes(t *testing.T) {
+	repo := tempDir(t)
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=Alice Example", "GIT_AUTHOR_EMAIL=alice@example.com", "GIT_COMMITTER_NAME=Alice Example", "GIT_COMMITTER_EMAIL=alice@example.com")
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := g.Run(repo, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-q", "-m", "commit with many long refs")
+	// Add several long branch names at HEAD so their combined ref pills exceed 320pt.
+	for _, br := range []string{
+		"feature/very-long-branch-name-one",
+		"feature/very-long-branch-name-two",
+		"feature/very-long-branch-name-three",
+	} {
+		run("branch", br)
+	}
+	shortHash, err := g.Run(repo, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default mode preserves author name, short SHA and 320pt ref pill cap.
+	var defView *View
+	defApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		defView = New(Options{Dispatch: cx.Post, Host: envHost(g)})
+		cx.Cleanup(defView.Close)
+		return defView.Node()
+	}, nsgotest.Size(1400, 700))
+	defView.SetPath(repo)
+	defApp.WaitUntil(5*time.Second, func() bool { return !defView.Loading() && len(defView.repo.commits) == 1 })
+	defApp.WaitFor("id:history >> text:commit with many long refs", 2*time.Second)
+	defApp.Find("id:history >> text:Alice Example")
+	defApp.Find("id:history >> text:" + shortHash)
+	defApp.Find("id:history >> role:image Alice Example")
+
+	// Compact mode omits author name and short SHA, keeps avatar+tooltip and uncapped ref pills,
+	// while full SHA stays available in commit details.
+	var compactView *View
+	compactApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		compactView = New(Options{Dispatch: cx.Post, Host: envHost(g), CompactCommitRows: true})
+		cx.Cleanup(compactView.Close)
+		return compactView.Node()
+	}, nsgotest.Size(1400, 700))
+	compactView.SetPath(repo)
+	compactApp.WaitUntil(5*time.Second, func() bool { return !compactView.Loading() && len(compactView.repo.commits) == 1 })
+	compactApp.WaitFor("id:history >> text:commit with many long refs", 2*time.Second)
+	if compactApp.Exists("id:history >> text:Alice Example") {
+		t.Fatal("compact commit row should not display author name column")
+	}
+	if compactApp.Exists("id:history >> text:" + shortHash) {
+		t.Fatal("compact commit row should not display short SHA column")
+	}
+	compactApp.Find("id:history >> id:commit-row-author-tooltip")
+	compactApp.Find("id:history >> role:image Alice Example")
+	pills := []*nsgotest.View{
+		compactApp.Find("id:history >> id:commit-ref-pill-branches/feature/very-long-branch-name-one"),
+		compactApp.Find("id:history >> id:commit-ref-pill-branches/feature/very-long-branch-name-two"),
+		compactApp.Find("id:history >> id:commit-ref-pill-branches/feature/very-long-branch-name-three"),
+	}
+	minX := pills[0].Frame.Origin.X
+	maxRight := pills[0].Frame.Origin.X + pills[0].Frame.Size.Width
+	for _, p := range pills[1:] {
+		if p.Frame.Origin.X < minX {
+			minX = p.Frame.Origin.X
+		}
+		if r := p.Frame.Origin.X + p.Frame.Size.Width; r > maxRight {
+			maxRight = r
+		}
+	}
+	pillsSpan := maxRight - minX
+	if pillsSpan <= 320 {
+		t.Fatalf("compact ref pills span = %v, want > 320 (uncapped)", pillsSpan)
+	}
+	// Full SHA remains in commit details.
+	compactApp.Press("id:toggle-details")
+	compactApp.WaitFor("id:commit-message-pane >> text:"+compactView.repo.commits[0].Hash, 2*time.Second)
 }
