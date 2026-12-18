@@ -17,10 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
-  <a href="https://oneo.me"><img alt="博客" src="https://img.shields.io/badge/%E5%8D%9A%E5%AE%A2-oneo.me-0969da"></a>
-  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
-  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub 赞助" src="https://img.shields.io/badge/GitHub%20%E8%B5%9E%E5%8A%A9-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://nsgo.dev"><img alt="官网" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-nsgo.dev-0969da"></a>
+  <a href="https://nsgo.dev/sponsors/"><img alt="赞助" src="https://img.shields.io/badge/%E8%B5%9E%E5%8A%A9-nsgo.dev-ea4aaa?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -80,7 +78,7 @@ GOWORK=off go tool nsgo build apps/onegit
 
 `go tool nsgo build apps/onegit` 构建 [apps/onegit/nsgo.yaml](../../apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。
 
-修改代码前先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作规则见 [AGENTS.md](../../AGENTS.md)。发布历史见 [GitHub Releases](https://github.com/nsgo-dev/nsgo-onegit/releases)，未发布变更记录见 [changelog.d/](../../changelog.d/README.md)。
+修改代码前先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作规则见 [AGENTS.md](../../AGENTS.md)。发布说明见 [CHANGELOG.md](../../CHANGELOG.md)，未发布变更记录见 [changelog.d/](../../changelog.d/README.md)。
 
 ## 许可证
 
