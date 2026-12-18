@@ -1,7 +1,7 @@
 ### Added
 
-- Add `gitview` embedding options to hide toolbar Stash, hide Current changes, use compact commit rows, enable read-only mode and mount dialogs independently.
+- Let apps embedding the Git view hide Stash or Current changes, use compact commit rows or go read-only. (#15 by @oneo-me)
 
 ### Fixed
 
-- Limit the commit details panel's resize cursor and drag handle to its top splitter edge and tighten its header row.
+- Limit the commit details panel's resize cursor to its top edge. (#15 by @oneo-me)
