@@ -1040,7 +1040,7 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 	if len(commit.Parents) > 0 {
 		var links []core.Node
 		for _, parent := range commit.Parents {
-			links = append(links, ui.Link{Text: parent[:min(len(parent), 10)], TestID: "parent-" + parent, OnPress: func() {
+			links = append(links, ui.Link{Text: parent[:min(len(parent), 10)], TestID: "parent-" + parent, OnPress: func(core.PressEvent) {
 				v.ref = ""
 				v.revealCommit(parent)
 			}})
