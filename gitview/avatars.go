@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,14 +43,24 @@ const (
 	avatarMaxBytes = 1 << 20
 	// avatarFetches bounds the reads running at once.
 	avatarFetches = 4
+	// avatarCacheMaxEntries bounds how many email hashes stay in memory.
+	avatarCacheMaxEntries = 256
+	// avatarCacheMaxBytes bounds the total image bytes kept in memory.
+	avatarCacheMaxBytes = 16 << 20
 )
 
 // githubUnknownEmail asks GitHub for its default picture, which it answers
 // for every email without an account.
 const githubUnknownEmail = "nobody@gitview.invalid"
 
+type avatarEntry struct {
+	key  string
+	data []byte
+}
+
 // avatarCache holds the authors' avatars by email hash: a picture, or nil
-// while reading or when the author has none.
+// while reading or when the author has none. Entries stay bounded by
+// maxEntries and maxBytes using LRU eviction.
 type avatarCache struct {
 	// dir keeps the downloaded pictures; github and gravatar are the
 	// services' avatar URLs.
@@ -57,11 +68,19 @@ type avatarCache struct {
 	client                *http.Client
 	ctx                   context.Context
 	cancel                context.CancelFunc
-	images                map[string][]byte
+
+	// cacheMu protects images, order, totalBytes, retry and inFlight.
+	cacheMu    sync.Mutex
+	maxEntries int
+	maxBytes   int
+	totalBytes int
+	order      *list.List
+	images     map[string]*list.Element
 	// retry records keys whose fetch failed transiently so Reload can try
 	// again without retrying on every view invalidation.
-	retry map[string]bool
-	slots chan struct{}
+	retry    map[string]bool
+	inFlight map[string]struct{}
+	slots    chan struct{}
 
 	// githubDefault is GitHub's picture for an email without an account,
 	// read once it is first needed.
@@ -71,9 +90,14 @@ type avatarCache struct {
 
 func newAvatarCache(dir string) *avatarCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &avatarCache{dir: dir, github: "https://avatars.githubusercontent.com/u/e", gravatar: "https://gravatar.com/avatar/",
+	return &avatarCache{
+		dir: dir, github: "https://avatars.githubusercontent.com/u/e", gravatar: "https://gravatar.com/avatar/",
 		client: &http.Client{Timeout: 15 * time.Second}, ctx: ctx, cancel: cancel,
-		images: map[string][]byte{}, retry: map[string]bool{}, slots: make(chan struct{}, avatarFetches)}
+		maxEntries: avatarCacheMaxEntries, maxBytes: avatarCacheMaxBytes,
+		order: list.New(), images: map[string]*list.Element{},
+		retry: map[string]bool{}, inFlight: map[string]struct{}{},
+		slots: make(chan struct{}, avatarFetches),
+	}
 }
 
 func (ac *avatarCache) close() {
@@ -83,9 +107,141 @@ func (ac *avatarCache) close() {
 }
 
 func (ac *avatarCache) clearRetry() {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
 	for key := range ac.retry {
-		delete(ac.images, key)
+		ac.deleteLocked(key)
+	}
+}
+
+func (ac *avatarCache) needsRetry(key string) bool {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	return ac.retry[key]
+}
+
+// lookupOrStart returns the cached picture for key (promoting it as most
+// recently used) or reports whether the caller should start fetching key.
+func (ac *avatarCache) lookupOrStart(key string) ([]byte, bool) {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	if elem, ok := ac.images[key]; ok {
+		ac.order.MoveToFront(elem)
+		return elem.Value.(*avatarEntry).data, false
+	}
+	if _, busy := ac.inFlight[key]; busy {
+		return nil, false
+	}
+	ac.inFlight[key] = struct{}{}
+	ac.putLocked(key, nil)
+	delete(ac.retry, key)
+	return nil, true
+}
+
+func (ac *avatarCache) finishFetch(key string) {
+	ac.cacheMu.Lock()
+	delete(ac.inFlight, key)
+	ac.cacheMu.Unlock()
+}
+
+func (ac *avatarCache) get(key string) ([]byte, bool) {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	elem, ok := ac.images[key]
+	if !ok {
+		return nil, false
+	}
+	ac.order.MoveToFront(elem)
+	return elem.Value.(*avatarEntry).data, true
+}
+
+func (ac *avatarCache) put(key string, data []byte) bool {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	stored := ac.putLocked(key, data)
+	delete(ac.retry, key)
+	return stored
+}
+
+func (ac *avatarCache) completeImage(key string, data []byte) bool {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	delete(ac.inFlight, key)
+	stored := ac.putLocked(key, data)
+	delete(ac.retry, key)
+	return stored
+}
+
+func (ac *avatarCache) completeMissing(key string) {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	delete(ac.inFlight, key)
+	if elem, ok := ac.images[key]; ok {
+		if len(elem.Value.(*avatarEntry).data) > 0 {
+			return
+		}
 		delete(ac.retry, key)
+		return
+	}
+	ac.putLocked(key, nil)
+	delete(ac.retry, key)
+}
+
+func (ac *avatarCache) completeTransient(key string) {
+	ac.cacheMu.Lock()
+	defer ac.cacheMu.Unlock()
+	delete(ac.inFlight, key)
+	if elem, ok := ac.images[key]; ok {
+		if len(elem.Value.(*avatarEntry).data) > 0 {
+			return
+		}
+		ac.order.MoveToFront(elem)
+		ac.retry[key] = true
+		return
+	}
+	ac.putLocked(key, nil)
+	if _, ok := ac.images[key]; ok {
+		ac.retry[key] = true
+	}
+}
+
+func (ac *avatarCache) putLocked(key string, data []byte) bool {
+	if ac.maxBytes > 0 && len(data) > ac.maxBytes {
+		ac.deleteLocked(key)
+		return false
+	}
+	if elem, ok := ac.images[key]; ok {
+		entry := elem.Value.(*avatarEntry)
+		ac.totalBytes += len(data) - len(entry.data)
+		entry.data = data
+		ac.order.MoveToFront(elem)
+		ac.evictLocked()
+		return true
+	}
+	elem := ac.order.PushFront(&avatarEntry{key: key, data: data})
+	ac.images[key] = elem
+	ac.totalBytes += len(data)
+	ac.evictLocked()
+	return true
+}
+
+func (ac *avatarCache) deleteLocked(key string) {
+	if elem, ok := ac.images[key]; ok {
+		entry := elem.Value.(*avatarEntry)
+		ac.totalBytes -= len(entry.data)
+		ac.order.Remove(elem)
+		delete(ac.images, key)
+	}
+	delete(ac.retry, key)
+}
+
+func (ac *avatarCache) evictLocked() {
+	for (ac.maxEntries > 0 && len(ac.images) > ac.maxEntries) || (ac.maxBytes > 0 && ac.totalBytes > ac.maxBytes) {
+		back := ac.order.Back()
+		if back == nil {
+			break
+		}
+		ac.deleteLocked(back.Value.(*avatarEntry).key)
 	}
 }
 
@@ -105,12 +261,12 @@ func (v *View) avatar(email string) []byte {
 		return nil
 	}
 	key := avatarHash(email)
-	if img, ok := ac.images[key]; ok {
+	img, start := ac.lookupOrStart(key)
+	if !start {
 		return img
 	}
-	ac.images[key] = nil
-	delete(ac.retry, key)
 	go func() {
+		defer ac.finishFetch(key)
 		select {
 		case ac.slots <- struct{}{}:
 		case <-ac.ctx.Done():
@@ -118,28 +274,28 @@ func (v *View) avatar(email string) []byte {
 		}
 		data, transient := ac.read(email, time.Now())
 		<-ac.slots
+		if ac.ctx.Err() != nil {
+			return
+		}
 		if data == nil {
 			if transient {
-				v.dispatch(func() {
-					if v.closed {
-						return
-					}
-					if ac.images[key] == nil {
-						ac.retry[key] = true
-					}
-				})
+				ac.completeTransient(key)
+			} else {
+				ac.completeMissing(key)
 			}
 			return
 		}
 		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			ac.completeMissing(key)
+			return
+		}
+		if !ac.completeImage(key, data) {
 			return
 		}
 		v.dispatch(func() {
 			if v.closed {
 				return
 			}
-			ac.images[key] = data
-			delete(ac.retry, key)
 			v.invalidate()
 		})
 	}()
