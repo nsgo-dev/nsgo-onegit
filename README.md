@@ -80,6 +80,10 @@ Tests are headless and never open windows or native dialogs. The directory, icon
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for working rules. Release notes live in [CHANGELOG.md](CHANGELOG.md), and unreleased change notes in [changelog.d/](changelog.d/README.md).
 
+## Sponsors
+
+<a href="https://blacksmith.sh"><img src=".github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## License
 
 [MIT](LICENSE) © 2026 ONEO.
