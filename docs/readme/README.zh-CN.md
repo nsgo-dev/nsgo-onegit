@@ -80,6 +80,10 @@ GOWORK=off go tool nsgo build apps/onegit
 
 修改代码前先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作规则见 [AGENTS.md](../../AGENTS.md)。发布说明见 [CHANGELOG.md](../../CHANGELOG.md)，未发布变更记录见 [changelog.d/](../../changelog.d/README.md)。
 
+## 赞助
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 许可证
 
 采用 [MIT](../../LICENSE) 协议 © 2026 ONEO。
