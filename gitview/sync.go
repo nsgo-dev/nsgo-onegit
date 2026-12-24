@@ -193,6 +193,9 @@ func (v *View) write(op, failed string, run func(git Git, path string) error, do
 		return
 	}
 	v.syncing[path] = op
+	v.writes++
+	number := v.writes
+	v.writing = number
 	ctx, cancel := context.WithCancel(context.Background())
 	actID := v.activity.Start(op, op, path, cancel)
 	v.invalidate()
@@ -201,9 +204,11 @@ func (v *View) write(op, failed string, run func(git Git, path string) error, do
 	})
 	go func() {
 		err := run(git, path)
+		// The user cancels through the same context that is released here, which would make every write look cancelled.
+		cancelled := ctx.Err() != nil
 		cancel()
 		switch {
-		case ctx.Err() == context.Canceled:
+		case cancelled:
 			v.activity.Finish(actID, ActivityCancelled, "")
 		case err != nil:
 			v.activity.Finish(actID, ActivityError, err.Error())
@@ -212,15 +217,20 @@ func (v *View) write(op, failed string, run func(git Git, path string) error, do
 		}
 		v.dispatch(func() {
 			delete(v.syncing, path)
-			if v.closed {
-				return
+			if v.writing == number {
+				v.writing = 0
 			}
 			if v.opts.OnWrite != nil {
 				v.opts.OnWrite(op, path)
 			}
-			if err != nil && ctx.Err() != context.Canceled {
+			// Also once the view has closed, as nothing else would say that the write failed.
+			if err != nil && !cancelled {
 				v.toast(failed, err)
-			} else if err == nil && done != nil {
+			}
+			if v.closed {
+				return
+			}
+			if err == nil && done != nil {
 				done()
 			}
 			if v.path == path {
@@ -230,6 +240,10 @@ func (v *View) write(op, failed string, run func(git Git, path string) error, do
 		})
 	}()
 }
+
+// Writing numbers the Git write the view is running, from 1, or returns 0
+// while none runs. A write goes on after Close.
+func (v *View) Writing() uint64 { return v.writing }
 
 // syncDialog chooses what a fetch updates, a pull brings or a push sends;
 // remotes is what the worktree offers, nil while it is read. A fetch updates
