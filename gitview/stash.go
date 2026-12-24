@@ -260,7 +260,7 @@ func (v *View) applyStashDialog(cx *core.Scope) core.Node {
 			drop := !v.state.StashKeepApplied
 			return []core.Node{
 				formField(cx, syncLabelWidth, v.text("stash_apply_stash"), nil,
-					ui.Icon(lucide.Archive, 14, colors.Muted), name, line(d.stash.Message, 13, ui.Regular, colors.Text)),
+					tintedIcon(lucide.Archive, 14, colors.Muted), name, line(d.stash.Message, 13, ui.Regular, colors.Text)),
 				core.View{Style: core.Style{Gap: 4, Padding: core.Edges{Left: syncLabelWidth + 12}}, Children: []core.Node{
 					v.checkbox(&drop, v.text("stash_apply_drop"), func() {
 						v.state.StashKeepApplied = !drop
@@ -390,7 +390,7 @@ func (v *View) stashBranchDialogView(cx *core.Scope) core.Node {
 							run()
 						}
 					}, "stash-branch-name")),
-				core.Text{ContentFunc: func() string { v.watch(); return problem() }, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)},
+				core.Text{ContentFunc: func() string { v.watch(); return problem() }, Style: core.Style{FontSize: 13}, StyleFunc: textStyle(colors.Danger)},
 			}
 		},
 		actions: func(cx *core.Scope) []core.Node {

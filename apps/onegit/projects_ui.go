@@ -132,7 +132,6 @@ func (s *settings) sidebarKey() string {
 
 // sidebarAddMenu is the compact + quick-actions menu in the sidebar header.
 func (s *settings) sidebarAddMenu(cx *core.Scope) core.Node {
-	colors := ui.ColorsOf(cx)
 	return ui.Menu{
 		Label:  s.text("添加"),
 		TestID: "sidebar-add",
@@ -143,7 +142,7 @@ func (s *settings) sidebarAddMenu(cx *core.Scope) core.Node {
 		Face: core.View{
 			Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 			Children: []core.Node{
-				ui.Icon(lucide.Plus, 15, colors.Muted),
+				core.Icon{SVGFunc: lucide.Plus, Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), Color: core.ColorTextMuted}},
 			},
 		},
 		Children: []core.Node{
@@ -191,12 +190,11 @@ func (s *settings) worktreeSidebar(cx *core.Scope) core.Node {
 // sidebarRows are the problems reading the projects, then the projects in
 // their groups: pinned, the user's groups and the ungrouped ones.
 func (s *settings) sidebarRows(cx *core.Scope) []core.Node {
-	colors := ui.ColorsOf(cx)
 	var nodes []core.Node
 	for _, problem := range []string{s.stateProblem, s.scanProblemText()} {
 		if problem != "" {
 			nodes = append(nodes, core.View{Style: core.Style{Padding: core.Symmetric(4, 10)}, Children: []core.Node{
-				core.Text{Content: problem, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(colors.Muted)}}})
+				core.Text{Content: problem, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}}}})
 		}
 	}
 	pinned, grouped, visible, extraUngrouped := sidebarProjectsWithAdded(s.projectTree, s.state.AddedProjects, s.groupIDs())
@@ -261,7 +259,7 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 	if id == "" {
 		key = "pinned"
 	}
-	title := ui.Text(label, sidebarHeading, ui.Bold, colors.Muted)
+	title := core.Text{Content: label, Style: core.Style{FontSize: sidebarHeading, FontWeight: ui.Bold, Color: core.ColorTextMuted}}
 	title.MaxLines, title.Style.FlexShrink, title.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 	heading := core.View{Role: core.RoleButton, Label: label, TestID: key, NoFocus: true, Expanded: open,
 		Style: core.Style{Direction: core.Row, AlignSelf: core.AlignStart, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
@@ -277,9 +275,9 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 	header := []core.Node{heading}
 	if count > 0 {
 		// The count's padding centers it on the label.
-		number := ui.Text(strconv.Itoa(count), sidebarHeading, ui.Regular, colors.Muted)
+		number := core.Text{Content: strconv.Itoa(count), Style: core.Style{FontSize: sidebarHeading, FontWeight: ui.Regular, Color: core.ColorTextMuted}}
 		number.Style.Padding, number.Style.FlexShrink = core.Edges{Top: 4, Right: 8, Bottom: 4}, core.NoShrink
-		header = append(header, ui.Spacer{}, number)
+		header = append(header, core.Spacer(), number)
 	}
 	frameID := id
 	if frameID == "" {
@@ -359,7 +357,7 @@ func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
 			degrees = 90
 		}
 		return core.Style{Transform: core.Transform{Rotate: degrees}}
-	}, Children: []core.Node{ui.Icon(lucide.ChevronRight, 12, ui.ColorsOf(cx).Muted)}}
+	}, Children: []core.Node{core.Icon{SVGFunc: lucide.ChevronRight, Style: core.Style{Width: core.Pt(12), Height: core.Pt(12), Color: core.ColorTextMuted}}}}
 }
 
 // groupAt is the group, other than Pinned, whose frame holds y, the
@@ -446,11 +444,11 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 				StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Muted(), .18)} }}
 		}
 	case folder && node.Open:
-		lead = ui.Icon(lucide.FolderOpen, size, colors.Muted)
+		lead = core.Icon{SVGFunc: lucide.FolderOpen, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), Color: core.ColorTextMuted}}
 	default:
-		lead = ui.Icon(lucide.Folder, size, colors.Muted)
+		lead = core.Icon{SVGFunc: lucide.Folder, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), Color: core.ColorTextMuted}}
 	}
-	text := ui.Text(label, 13, ui.Regular, colors.Text)
+	text := core.Text{Content: label, Style: core.Style{FontSize: 13, FontWeight: ui.Regular, Color: core.ColorText}}
 	text.MaxLines, text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
 	children := []core.Node{lead, text}
 	if node.Repository && !node.Bare {

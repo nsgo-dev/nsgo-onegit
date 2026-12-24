@@ -386,7 +386,7 @@ func (v *View) fileTree(cx *core.Scope, p *filePane, empty string) core.Node {
 				title := line(v.text("files"), 12, ui.Bold, colors.Muted)
 				title.Style.FlexGrow = 1
 				count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(p.changes.Files)) }, MaxLines: 1,
-					Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
+					Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: textStyle(colors.Muted)}
 				header := core.View{
 					TestID: "files-header",
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
@@ -838,7 +838,7 @@ func (v *View) setDiffContext(lines int) {
 func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 	colors := ui.ColorsOf(cx)
 	name := core.Text{ContentFunc: func() string { v.track(); return p.path }, MaxLines: 1, Selectable: core.SelectableOn,
-		Style: core.Style{FontSize: 13, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
+		Style: core.Style{FontSize: 13, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: textStyle(colors.Text)}
 	diffControls := core.Show{When: func() bool { v.track(); return p.compared }, Then: func(cx *core.Scope) core.Node {
 		prevHunk := v.iconButton(v.text("diff_prev_hunk"), lucide.ChevronUp, 26, nil, nil, func() {
 			if p.diffRef != nil {
@@ -877,9 +877,9 @@ func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 				v.popup(cx, e.PagePosition, g.items)
 			},
 			Children: []core.Node{
-				ui.Icon(lucide.UnfoldVertical, 13, colors.Muted),
+				tintedIcon(lucide.UnfoldVertical, 13, colors.Muted),
 				core.Text{ContentFunc: func() string { v.track(); return v.diffContextLabel() }, MaxLines: 1,
-					Style: core.Style{FontSize: 11.5}, StyleFunc: ui.Colored(colors.Text)},
+					Style: core.Style{FontSize: 11.5}, StyleFunc: textStyle(colors.Text)},
 			}}
 		ignoreWS := v.iconButton(v.text("diff_ignore_whitespace"), lucide.Space, 26,
 			func() bool { v.track(); return v.state.DiffIgnoreWhitespace }, nil, func() {
@@ -994,7 +994,7 @@ func (v *View) imageComparison(cx *core.Scope, p *imagePreview, labels bool) cor
 		if side.image.data == nil && side.image.svg == nil {
 			continue
 		}
-		var title core.Node = ui.Spacer{}
+		var title core.Node = core.Spacer()
 		if labels {
 			t := line(side.label, 12, ui.Bold, colors.Text)
 			t.Style.FlexGrow = 1

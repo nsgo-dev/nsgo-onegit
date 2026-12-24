@@ -360,7 +360,7 @@ func (v *View) remoteDialogView(cx *core.Scope) core.Node {
 					v.watch()
 					_, problem := v.remoteProblem()
 					return problem
-				}, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)},
+				}, Style: core.Style{FontSize: 13}, StyleFunc: textStyle(colors.Danger)},
 			}
 		},
 		actions: func(cx *core.Scope) []core.Node {

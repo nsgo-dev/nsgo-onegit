@@ -160,7 +160,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 				}
 				topControls := []core.Node{
 					muted(cx, summary, 12),
-					ui.Spacer{},
+					core.Spacer(),
 					ui.Button{Text: v.text("conflict_all_ours"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "conflict-all-ours",
 						OnPress: func() { setAll(ChoiceOurs) }},
 					ui.Button{Text: v.text("conflict_all_theirs"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "conflict-all-theirs",
@@ -191,7 +191,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							StyleFunc: func() core.Style {
 								return core.Style{Background: ui.Alpha(colors.Text(), 0.03)}
 							},
-							Children: []core.Node{core.Text{Content: trimmed, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: ui.Colored(colors.Muted)}},
+							Children: []core.Node{core.Text{Content: trimmed, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Muted)}},
 						})
 						continue
 					}
@@ -232,13 +232,13 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							},
 							Children: []core.Node{
 								line(title, 11, ui.Bold, tint),
-								core.Text{Content: display, Selectable: core.SelectableOn, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: ui.Colored(colors.Text)},
+								core.Text{Content: display, Selectable: core.SelectableOn, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text)},
 							},
 						}
 					}
 					header := row(6,
 						line(v.textf("conflict_hunk_label", map[string]any{"Index": hIdx + 1}), 12, ui.Bold, colors.Text),
-						ui.Spacer{},
+						core.Spacer(),
 						choiceBtn(v.text("resolve_ours"), ChoiceOurs, "conflict-ours-"+strconv.Itoa(hIdx)),
 						choiceBtn(v.text("resolve_theirs"), ChoiceTheirs, "conflict-theirs-"+strconv.Itoa(hIdx)),
 						choiceBtn(v.text("resolve_both"), ChoiceBoth, "conflict-both-"+strconv.Itoa(hIdx)),
@@ -258,7 +258,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							},
 							Children: []core.Node{
 								line(v.text("conflict_result_label"), 11, ui.Bold, colors.Muted),
-								core.Text{Content: preview, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: ui.Colored(colors.Text)},
+								core.Text{Content: preview, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text)},
 							},
 						})
 					}

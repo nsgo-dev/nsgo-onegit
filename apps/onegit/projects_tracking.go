@@ -584,7 +584,6 @@ func (s *settings) refreshSidebar() {
 // trackingBadge renders compact trailing ↑N / ↓M counts for a repository row
 // using a granular reactive binding so count updates never rebuild the sidebar.
 func (s *settings) trackingBadge(cx *core.Scope, path string) core.Node {
-	colors := ui.ColorsOf(cx)
 	counts := core.NewMemo(cx, func() repoTracking {
 		s.trackTracking()
 		return s.projectTracking[path]
@@ -596,12 +595,12 @@ func (s *settings) trackingBadge(cx *core.Scope, path string) core.Node {
 		}
 		var parts []core.Node
 		if t.Ahead > 0 {
-			lbl := ui.Text(fmt.Sprintf("↑%d", t.Ahead), 11, ui.Medium, colors.Muted)
+			lbl := core.Text{Content: fmt.Sprintf("↑%d", t.Ahead), Style: core.Style{FontSize: 11, FontWeight: ui.Medium, Color: core.ColorTextMuted}}
 			lbl.MaxLines, lbl.Style.FlexShrink = 1, core.NoShrink
 			parts = append(parts, lbl)
 		}
 		if t.Behind > 0 {
-			lbl := ui.Text(fmt.Sprintf("↓%d", t.Behind), 11, ui.Medium, colors.Muted)
+			lbl := core.Text{Content: fmt.Sprintf("↓%d", t.Behind), Style: core.Style{FontSize: 11, FontWeight: ui.Medium, Color: core.ColorTextMuted}}
 			lbl.MaxLines, lbl.Style.FlexShrink = 1, core.NoShrink
 			parts = append(parts, lbl)
 		}

@@ -417,9 +417,9 @@ func (v *View) applyPatchDialogView(cx *core.Scope) core.Node {
 							v.checkPatchDryRun()
 						})
 					}},
-				ui.Spacer{},
+				core.Spacer(),
 				core.Text{ContentFunc: func() string { v.watch(); return d.name }, MaxLines: 1,
-					Style: core.Style{FontSize: 12, FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(colors.Muted)},
+					Style: core.Style{FontSize: 12, FlexShrink: core.Shrink(1)}, StyleFunc: textStyle(colors.Muted)},
 			)
 			patchInput := ui.Input{Multiline: true, Label: v.text("apply_patch_text_label"), Placeholder: v.text("apply_patch_placeholder"),
 				TestID: "patch-text",

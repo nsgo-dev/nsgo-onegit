@@ -646,7 +646,7 @@ func (v *View) remoteField(cx *core.Scope, r *Remotes, disabled func() bool) cor
 	d := &v.dialog
 	var options []ui.Option[string]
 	for _, remote := range r.Names {
-		options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: ui.Icon(remoteIcon(v.repo.github, remote), 14, ui.Inherited)})
+		options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: tintedIcon(remoteIcon(v.repo.github, remote), 14, inheritedColor)})
 	}
 	return formField(cx, syncLabelWidth, v.text("sync_remote"), disabled, selectField(v, &d.remote, v.text("sync_remote"), options, func() {
 		d.branch = pullBranch(*r, d.remote)

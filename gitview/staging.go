@@ -183,7 +183,7 @@ func regionAction(cx *core.Scope, label string, disabled func() bool, press func
 			return core.Style{Background: colors.Raised(), BorderColor: colors.Border(), Hover: &core.Style{Background: colors.Hover()},
 				Active: &core.Style{Background: colors.Pressed()}, Disabled: &core.Style{Opacity: core.Alpha(0.5)}}
 		},
-		Children: []core.Node{core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: 11}, StyleFunc: ui.Colored(colors.Text)}}}
+		Children: []core.Node{core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: 11}, StyleFunc: textStyle(colors.Text)}}}
 }
 
 // areaFiles lists the files of the pane's area.
@@ -208,7 +208,7 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 	title := line(label, 12, ui.Bold, colors.Muted)
 	title.Style.FlexGrow = 1
 	count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(areaFiles(p, area))) }, MaxLines: 1,
-		Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
+		Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: textStyle(colors.Muted)}
 	headerChildren := []core.Node{title, count}
 	if area == AreaUnstaged {
 		headerChildren = append(headerChildren, v.fileListModeButton())
@@ -549,7 +549,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 			}
 			v.popup(cx, e.PagePosition, g.items)
 		},
-		Children: []core.Node{ui.Icon(lucide.Clock, 13, colors.Muted)}}
+		Children: []core.Node{tintedIcon(lucide.Clock, 13, colors.Muted)}}
 	subjectCount := core.Text{TestID: "commit-subject-count", MaxLines: 1,
 		ContentFunc: func() string {
 			v.watch()
@@ -572,7 +572,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 				return core.Style{Color: colors.Muted()}
 			}
 		}}
-	topRow := row(6, recentBtn, ui.Spacer{}, subjectCount)
+	topRow := row(6, recentBtn, core.Spacer(), subjectCount)
 	message := ui.Input{Ref: inputRef, Multiline: true, Label: v.text("commit_message_label"), Placeholder: v.text("commit_placeholder"), TestID: "commit-message",
 		Value: func() string { v.watch(); return v.messages[v.path] },
 		OnChange: func(s string) {

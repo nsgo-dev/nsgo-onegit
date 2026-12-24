@@ -460,7 +460,7 @@ func (v *View) refFilterBar(cx *core.Scope) core.Node {
 		return v.dynamic(func(cx *core.Scope) core.Node {
 			filters := v.refFilters()
 			var chips []core.Node
-			chips = append(chips, ui.Icon(lucide.Funnel, 13, colors.Accent), muted(cx, v.text("ref_filter_active"), 12))
+			chips = append(chips, tintedIcon(lucide.Funnel, 13, colors.Accent), muted(cx, v.text("ref_filter_active"), 12))
 			for _, key := range filters {
 				group, name, ok := strings.Cut(key, "/")
 				if !ok {
@@ -475,10 +475,10 @@ func (v *View) refFilterBar(cx *core.Scope) core.Node {
 							Hover: &core.Style{Background: ui.Alpha(colors.Accent(), 0.2)}}
 					},
 					OnPress:  func(core.PressEvent) { v.toggleRefFilter(g, n) },
-					Children: []core.Node{line(n, 11.5, ui.Medium, colors.Text), ui.Icon(lucide.X, 11, colors.Muted)}}
+					Children: []core.Node{line(n, 11.5, ui.Medium, colors.Text), tintedIcon(lucide.X, 11, colors.Muted)}}
 				chips = append(chips, chip)
 			}
-			chips = append(chips, ui.Spacer{}, ui.Button{Text: v.text("ref_filter_clear"), Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+			chips = append(chips, core.Spacer(), ui.Button{Text: v.text("ref_filter_clear"), Variant: ui.ButtonGhost, Size: ui.SizeSmall,
 				TestID: "clear-ref-filter", OnPress: v.clearRefFilters})
 			bar := core.View{TestID: "ref-filter-bar", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
 				Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink}, Children: chips}
@@ -568,7 +568,7 @@ func (v *View) findBar(cx *core.Scope) core.Node {
 					v.findCommits()
 				},
 				OnSubmit: func(string) { v.stepMatch(false) }},
-			core.Text{ContentFunc: count, MaxLines: 1, Style: core.Style{FontSize: 12, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)},
+			core.Text{ContentFunc: count, MaxLines: 1, Style: core.Style{FontSize: 12, FlexShrink: core.NoShrink}, StyleFunc: textStyle(colors.Muted)},
 			v.iconButton(v.text("find_previous"), lucide.ChevronUp, 24, nil, v.is(func() bool { return len(h.matches) == 0 }), func() { v.stepMatch(true) }, "find-previous"),
 			v.iconButton(v.text("find_next"), lucide.ChevronDown, 24, nil, v.is(func() bool { return len(h.matches) == 0 }), func() { v.stepMatch(false) }, "find-next"),
 			v.iconButton(v.text("close_details"), lucide.X, 24, nil, nil, closeBar, "find-close"),
@@ -622,7 +622,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 			return s
 		}}
 	mutedText := func(fn func() string, width core.Points, style core.Style) core.Node {
-		return core.Text{ContentFunc: fn, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
+		return core.Text{ContentFunc: fn, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
 			Style: core.Style{FontSize: 12, Width: core.Pt(width), FlexShrink: core.NoShrink}.Merge(style)}
 	}
 	author := core.NewMemo(cx, func() string {
@@ -672,7 +672,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		trailing = []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
 				avatarNode,
-				core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
+				core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
 					Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
 			}},
 			mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
@@ -706,7 +706,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		}),
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
 			Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
-				return ui.Icon(lucide.CornerDownLeft, 12, colors.Faint)
+				return tintedIcon(lucide.CornerDownLeft, 12, colors.Faint)
 			}}}},
 	}, trailing...)
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
@@ -760,7 +760,7 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 		if worktree {
 			icon = lucide.FolderGit2
 		}
-		mark := ui.Icon(icon, 11, colors.Text).(core.Icon)
+		mark := tintedIcon(icon, 11, colors.Text).(core.Icon)
 		if worktree {
 			mark.TestID = "worktree-mark"
 		}
@@ -768,7 +768,7 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 		if current {
 			weight = ui.Bold
 		}
-		label := ui.Text(name, 11, weight, colors.Text)
+		label := styledText(name, 11, weight, colors.Text)
 		label.MaxLines = 1
 		pill := core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
@@ -813,7 +813,7 @@ func (v *View) bisectPill(cx *core.Scope, state string) core.Node {
 		text = v.text("bisect_bad")
 		colorFn = colors.Danger
 	}
-	label := ui.Text(text, 11, ui.Bold, colorFn)
+	label := styledText(text, 11, ui.Bold, colorFn)
 	label.MaxLines = 1
 	return core.View{TestID: "bisect-pill-" + state,
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink,
@@ -921,7 +921,7 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 	bar := core.View{
 		TestID:   "commit-details-header",
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(3, 6), FlexShrink: core.NoShrink},
-		Children: []core.Node{tabs, ui.Spacer{}, toggle},
+		Children: []core.Node{tabs, core.Spacer(), toggle},
 	}
 	shown := core.NewMemo(cx, func() string {
 		v.track()

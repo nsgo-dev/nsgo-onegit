@@ -85,7 +85,7 @@ func (v *View) historySearchDialogView(cx *core.Scope) core.Node {
 				} else {
 					d.scope = SearchCurrentBranch
 				}
-			}), ui.Spacer{}, ui.Button{Text: v.text("search"), Variant: ui.ButtonPrimary, TestID: "search", OnPress: v.runHistorySearch})
+			}), core.Spacer(), ui.Button{Text: v.text("search"), Variant: ui.ButtonPrimary, TestID: "search", OnPress: v.runHistorySearch})
 			options.Style.Wrap = core.Wrap
 			key := func() string {
 				v.track()

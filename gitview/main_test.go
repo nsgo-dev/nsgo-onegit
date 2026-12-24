@@ -14,9 +14,12 @@ import (
 // same bytes whatever the machine's Git configuration says.
 func TestMain(m *testing.M) {
 	nsgotest.MainFunc(func() int {
-		os.Setenv("GIT_CONFIG_COUNT", "1")
+		os.Setenv("GIT_CONFIG_COUNT", "2")
 		os.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
 		os.Setenv("GIT_CONFIG_VALUE_0", "false")
+		// The developer's own ignore rules must not hide the files tests create.
+		os.Setenv("GIT_CONFIG_KEY_1", "core.excludesFile")
+		os.Setenv("GIT_CONFIG_VALUE_1", os.DevNull)
 		localHost = &host.Local{Env: os.Environ()}
 		return m.Run()
 	})

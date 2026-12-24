@@ -629,9 +629,8 @@ func (s *settings) customCommandsCategory(cx *core.Scope) ui.SettingsCategory {
 	list := region(cx, listKey, func(cx *core.Scope) core.Node {
 		if len(s.customCmds) == 0 {
 			return core.Text{
-				Content:   s.text("尚未配置自定义命令。"),
-				Style:     core.Style{FontSize: 12, Padding: core.Symmetric(4, 0)},
-				StyleFunc: ui.Colored(colors.Muted),
+				Content: s.text("尚未配置自定义命令。"),
+				Style:   core.Style{FontSize: 12, Padding: core.Symmetric(4, 0), Color: core.ColorTextMuted},
 			}
 		}
 		var rows []core.Node
@@ -785,7 +784,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 					Style: core.Style{Gap: 8},
 					Children: []core.Node{
 						core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-							ui.Text("Shell", 12, ui.Medium, colors.Muted),
+							core.Text{Content: "Shell", Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 							ui.Select[customcmd.ShellType]{
 								Options:  shellOpts,
 								Value:    func() customcmd.ShellType { s.track(); return d.shell },
@@ -979,8 +978,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 			Then: func(cx *core.Scope) core.Node {
 				return core.Text{
 					ContentFunc: func() string { s.track(); return d.problem },
-					Style:       core.Style{FontSize: 12},
-					StyleFunc:   ui.Colored(colors.Danger),
+					Style:       core.Style{FontSize: 12, Color: core.ColorDanger},
 				}
 			},
 		}
@@ -992,7 +990,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 					Style: core.Style{Gap: 10},
 					Children: []core.Node{
 						core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-							ui.Text(s.text("名称"), 12, ui.Medium, colors.Muted),
+							core.Text{Content: s.text("名称"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 							ui.Input{
 								Value:       func() string { s.track(); return d.name },
 								Label:       s.text("名称"),
@@ -1006,7 +1004,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 							Style: core.Style{Direction: core.Row, Gap: 8},
 							Children: []core.Node{
 								core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 4}, Children: []core.Node{
-									ui.Text(s.text("动作类型"), 12, ui.Medium, colors.Muted),
+									core.Text{Content: s.text("动作类型"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 									ui.Select[customcmd.ActionType]{
 										Options:  actionOpts,
 										Value:    func() customcmd.ActionType { s.track(); return d.action },
@@ -1017,7 +1015,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 									},
 								}},
 								core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 4}, Children: []core.Node{
-									ui.Text(s.text("作用目标"), 12, ui.Medium, colors.Muted),
+									core.Text{Content: s.text("作用目标"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 									ui.Select[customcmd.TargetType]{
 										Options:  targetOpts,
 										Value:    func() customcmd.TargetType { s.track(); return d.target },
@@ -1030,7 +1028,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 							},
 						},
 						core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-							ui.Text(s.text("脚本或链接模板"), 12, ui.Medium, colors.Muted),
+							core.Text{Content: s.text("脚本或链接模板"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 							ui.Input{
 								Value:       func() string { s.track(); return d.script },
 								Label:       s.text("脚本或链接模板"),
@@ -1046,8 +1044,8 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
 								Children: []core.Node{
-									ui.Text(s.text("输入参数（可选）"), 12, ui.Medium, colors.Muted),
-									ui.Spacer{},
+									core.Text{Content: s.text("输入参数（可选）"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
+									core.Spacer(),
 									ui.Button{
 										Text:    s.text("添加参数"),
 										Icon:    lucide.Plus,
@@ -1100,7 +1098,6 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 // customCmdPromptDialog prompts for dynamic input fields before executing a
 // custom command.
 func (s *settings) customCmdPromptDialog(cx *core.Scope) core.Node {
-	colors := ui.ColorsOf(cx)
 	p := &s.customCmdPrompt
 	shown := core.NewMemo(cx, func() bool { s.track(); return p.open })
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
@@ -1144,7 +1141,7 @@ func (s *settings) customCmdPromptDialog(cx *core.Scope) core.Node {
 			}
 			fields = append(fields, core.View{
 				Style:    core.Style{Gap: 4},
-				Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), control},
+				Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}}, control},
 			})
 		}
 		return core.View{Style: core.Style{Gap: 10}, Children: fields}
@@ -1218,7 +1215,7 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 					TestID:      "customcmd-output-status",
 					ContentFunc: statusText,
 					Style:       core.Style{FontSize: 12},
-					StyleFunc:   ui.Colored(statusColor),
+					StyleFunc:   func() core.Style { return core.Style{Color: statusColor()} },
 				},
 				core.View{
 					Style: core.Style{Height: core.Pt(240), CornerRadius: 8, BorderWidth: 1, Overflow: core.Hidden},
@@ -1239,8 +1236,7 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 										}
 										return o.output
 									},
-									Style:     core.Style{FontSize: 12, FontFamily: core.FontMonospace},
-									StyleFunc: ui.Colored(colors.Text),
+									Style: core.Style{FontSize: 12, FontFamily: core.FontMonospace, Color: core.ColorText},
 								},
 							},
 						},

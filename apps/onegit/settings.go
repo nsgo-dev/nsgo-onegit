@@ -277,9 +277,9 @@ func (s *settings) toolbar(cx *core.Scope) core.Node {
 	return core.Group{
 		ui.IconButton{Icon: lucide.Settings, Label: s.text("设置"), Tooltip: func() string { return s.text("设置") + " (⌘,)" }, TestID: "open-settings",
 			Size: 32, IconSize: 16, OnPress: func() { s.show("", "") }},
-		ui.Spacer{},
+		core.Spacer(),
 		ui.Menu{Label: s.text("主题"), TestID: "theme", Face: core.View{Style: core.Style{Width: core.Pt(32), Height: core.Pt(32), AlignItems: core.AlignCenter,
-			JustifyContent: core.JustifyCenter}, Children: []core.Node{ui.IconOf(icon, 16, ui.ColorsOf(cx).Muted)}},
+			JustifyContent: core.JustifyCenter}, Children: []core.Node{core.Icon{SVGFunc: icon, Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: core.ColorTextMuted}}}},
 			Children: items},
 	}
 }
@@ -356,14 +356,13 @@ func (s *settings) save(next preferences) bool {
 
 // settingsDialog shows the settings while they are open.
 func (s *settings) settingsDialog(cx *core.Scope) core.Node {
-	colors := ui.ColorsOf(cx)
 	return ui.SettingsDialog{Label: s.text("设置"), TestID: "settings-dialog", Inset: ui.HeaderHeight,
 		Open:         func() bool { s.track(); return s.open },
 		OnOpenChange: func(open bool, _ reason) { s.open = open; s.invalidate() },
 		Content: func(narrow func() bool) core.Node {
 			problem := core.Show{When: func() bool { s.track(); return s.problem != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{Padding: core.All(16), FlexShrink: core.NoShrink}, Children: []core.Node{
-					core.Text{ContentFunc: func() string { s.track(); return s.problem }, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)},
+					core.Text{ContentFunc: func() string { s.track(); return s.problem }, Style: core.Style{FontSize: 13, Color: core.ColorDanger}},
 				}}
 			}}
 			return core.View{Style: ui.FillRest, Children: []core.Node{problem, ui.Settings{Categories: s.categories(cx), Category: s.category, Query: s.query, Narrow: narrow,

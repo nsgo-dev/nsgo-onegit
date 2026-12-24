@@ -116,7 +116,7 @@ func (v *View) statsDialogView(cx *core.Scope) core.Node {
 			}
 			refresh := v.iconButton(v.text("refresh"), lucide.RefreshCw, 26, nil,
 				v.is(func() bool { return d.loading }), v.reloadStats, "stats-refresh")
-			header := row(8, tabs, ui.Spacer{}, refresh)
+			header := row(8, tabs, core.Spacer(), refresh)
 			body := v.dynamic(func(cx *core.Scope) core.Node {
 				colors := ui.ColorsOf(cx)
 				if d.tab == statsTabBenchmark {

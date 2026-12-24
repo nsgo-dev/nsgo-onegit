@@ -1539,7 +1539,7 @@ func (f filterField) Render(cx *core.Scope) core.Node {
 		ui.Input{Value: f.Value, OnChange: f.OnChange, Label: f.Label, Placeholder: f.Placeholder, TestID: f.TestID,
 			Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: 12, Padding: core.Edges{Left: 26, Right: 8}}},
 		core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(8)}, PointerEvents: core.PointerEventsNone,
-			Children: []core.Node{ui.Icon(lucide.Search, 14, colors.Muted)}},
+			Children: []core.Node{tintedIcon(lucide.Search, 14, colors.Muted)}},
 	}}
 }
 
@@ -1576,7 +1576,7 @@ func (v *View) sidebarItem(cx *core.Scope, label string, icon func() *core.SVG, 
 	style, styleFunc := rowStyle(cx, 8+arrowSpan, 6)
 	text := line(label, 13, ui.Regular, colors.Text)
 	text.Style.FlexGrow = 1
-	children := []core.Node{ui.Icon(icon, 14, colors.Accent), text}
+	children := []core.Node{tintedIcon(icon, 14, colors.Accent), text}
 	if trailing != nil {
 		children = append(children, trailing)
 	}
@@ -1677,7 +1677,7 @@ func (v *View) refGroup(cx *core.Scope, key, label string, icon func() *core.SVG
 				v.rememberDisclosure(key, !v.disclosure(key, open), open)
 			}
 		},
-		Children: []core.Node{disclosureArrow(cx, shown), ui.Icon(icon, 14, colors.Accent), title}}
+		Children: []core.Node{disclosureArrow(cx, shown), tintedIcon(icon, 14, colors.Accent), title}}
 	if menu != nil {
 		heading.OnContextMenu = v.menuOn(cx, menu)
 	}
@@ -1699,7 +1699,7 @@ func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
 			degrees = 90
 		}
 		return core.Style{Transform: core.Transform{Rotate: degrees}}
-	}, Children: []core.Node{ui.Icon(lucide.ChevronRight, 12, ui.ColorsOf(cx).Muted)}}
+	}, Children: []core.Node{tintedIcon(lucide.ChevronRight, 12, ui.ColorsOf(cx).Muted)}}
 }
 
 // currentRef reports whether the refs pane's ref in group is the
@@ -1747,7 +1747,7 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 		var menu func() []core.MenuItem
 		if _, remote := v.repo.remoteURLs[n.path]; remote && group == "remotes" {
 			children = append(children, core.View{Style: core.Style{FlexShrink: core.NoShrink, Margin: core.Edges{Left: 2, Right: 4}},
-				Children: []core.Node{ui.Icon(remoteIcon(v.repo.github, n.path), 14, colors.Text)}})
+				Children: []core.Node{tintedIcon(remoteIcon(v.repo.github, n.path), 14, colors.Text)}})
 			menu = func() []core.MenuItem { return v.remoteMenu(cx, n.path) }
 		} else {
 			node := n

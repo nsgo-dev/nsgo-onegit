@@ -144,7 +144,7 @@ func (v *View) bulkDialogView(cx *core.Scope) core.Node {
 				} else {
 					var options []ui.Option[string]
 					for _, remote := range remotes {
-						options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: ui.Icon(remoteIcon(v.repo.github, remote), 14, ui.Inherited)})
+						options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: tintedIcon(remoteIcon(v.repo.github, remote), 14, inheritedColor)})
 					}
 					nodes = append(nodes, formField(cx, syncLabelWidth, v.text("bulk_remote"), nil, selectField(v, &d.remote, v.text("bulk_remote"), options, nil, "bulk-remote")))
 				}

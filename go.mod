@@ -3,7 +3,7 @@ module github.com/nsgo-dev/nsgo-onegit
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261218.0.20261219083156-02d9a774d49b
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261224.0.20261224041424-cc617fb0fab4
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/image v0.49.0
 )

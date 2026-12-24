@@ -105,7 +105,7 @@ const (
 // others' end; a disabled one shows its value faded.
 func formField(cx *core.Scope, width core.Points, label string, disabled func() bool, value ...core.Node) core.Node {
 	colors := ui.ColorsOf(cx)
-	text := ui.Text(label, 13, ui.Regular, colors.Text)
+	text := styledText(label, 13, ui.Regular, colors.Text)
 	text.MaxLines = 1
 	text.Style.Width, text.Style.FlexShrink, text.Style.TextAlign = core.Pt(width), core.NoShrink, core.TextAlignEnd
 	values := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
@@ -149,7 +149,7 @@ func (v *View) toggle(cx *core.Scope, on *bool, label string, changed func()) co
 			changed()
 		}
 		v.edited()
-	}}, ui.Text(label, 13, ui.Regular, colors.Text))
+	}}, styledText(label, 13, ui.Regular, colors.Text))
 }
 
 // textField edits value, focused as it shows when focus is set; submit,
@@ -209,7 +209,7 @@ func selectField[T comparable](v *View, value *T, label string, options []ui.Opt
 // on.
 func choice(cx *core.Scope, icon func() *core.SVG, label string) core.Node {
 	colors := ui.ColorsOf(cx)
-	return row(8, ui.Icon(icon, 14, colors.Text), line(label, 13, ui.Regular, colors.Text))
+	return row(8, tintedIcon(icon, 14, colors.Text), line(label, 13, ui.Regular, colors.Text))
 }
 
 // branchChoice shows a branch's name.
@@ -217,7 +217,7 @@ func branchChoice(cx *core.Scope, name string) core.Node { return choice(cx, luc
 
 // dialogNote is a dialog's line of text in the role's color.
 func dialogNote(text string, size core.Points, color func() core.Color) core.Node {
-	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: ui.Colored(color)}
+	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: textStyle(color)}
 }
 
 // busyNote is a dialog's spinner beside what it waits for.
