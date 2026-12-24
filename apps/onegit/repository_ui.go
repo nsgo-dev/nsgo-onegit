@@ -174,9 +174,8 @@ func (s *settings) repositoryPage(cx *core.Scope) core.Node {
 }
 
 func (s *settings) repositoryMessage(cx *core.Scope, message string) core.Node {
-	colors := ui.ColorsOf(cx)
 	return core.View{Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(16)}),
-		Children: []core.Node{core.Text{Content: message, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Muted)}}}
+		Children: []core.Node{core.Text{Content: message, Style: core.Style{FontSize: 13, Color: core.ColorTextMuted}}}}
 }
 
 // titleCompactWidth is the usable header width below which the centered Git
@@ -272,7 +271,7 @@ func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 
 // line is a single line of text, cut where it runs out of room.
 func line(text string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
-	t := ui.Text(text, size, weight, color)
+	t := core.Text{Content: text, Style: core.Style{FontSize: size, FontWeight: weight}, StyleFunc: func() core.Style { return core.Style{Color: color()} }}
 	t.MaxLines = 1
 	t.Style.FlexShrink, t.Style.MinWidth = core.Shrink(1), core.Pt(0)
 	return t

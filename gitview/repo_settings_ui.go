@@ -176,7 +176,7 @@ func (v *View) repoSettingsDialogView(cx *core.Scope) core.Node {
 				)
 				rulesHeader := row(6,
 					line(v.text("repo_settings_issues"), 12, ui.Bold, colors.Muted),
-					ui.Spacer{},
+					core.Spacer(),
 					ui.Button{Text: v.text("issue_rules_reset"), Variant: ui.ButtonGhost, Size: ui.SizeSmall, TestID: "issue-rule-reset",
 						OnPress: func() {
 							d.rulesCustomized = false

@@ -149,24 +149,24 @@ type toastContent struct{ title, description string }
 // muted is text in the muted color that wraps.
 func muted(cx *core.Scope, text string, size core.Points) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: ui.Colored(colors.Muted)}
+	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: textStyle(colors.Muted)}
 }
 
 // mutedf is muted text that follows fn.
 func mutedf(cx *core.Scope, fn func() string, size core.Points) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.Text{ContentFunc: fn, Style: core.Style{FontSize: size}, StyleFunc: ui.Colored(colors.Muted)}
+	return core.Text{ContentFunc: fn, Style: core.Style{FontSize: size}, StyleFunc: textStyle(colors.Muted)}
 }
 
 // colored is text in the color of role that wraps.
 func colored(text string, size core.Points, color func() core.Color) core.Node {
-	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: ui.Colored(color)}
+	return core.Text{Content: text, Style: core.Style{FontSize: size}, StyleFunc: textStyle(color)}
 }
 
 // line is a single line of text, cut with an ellipsis where it runs out of
 // room.
 func line(text string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
-	t := ui.Text(text, size, weight, color)
+	t := styledText(text, size, weight, color)
 	t.MaxLines = 1
 	t.Style.FlexShrink, t.Style.MinWidth = core.Shrink(1), core.Pt(0)
 	return t

@@ -59,11 +59,11 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 					case ActivityRunning:
 						glyph = spinner(13)
 					case ActivityOK:
-						glyph = ui.Icon(lucide.Check, 13, colors.Up)
+						glyph = tintedIcon(lucide.Check, 13, colors.Up)
 					case ActivityCancelled:
-						glyph = ui.Icon(lucide.X, 13, colors.Muted)
+						glyph = tintedIcon(lucide.X, 13, colors.Muted)
 					default:
-						glyph = ui.Icon(lucide.TriangleAlert, 13, colors.Danger)
+						glyph = tintedIcon(lucide.TriangleAlert, 13, colors.Danger)
 					}
 					meta := e.StartTime.Local().Format("15:04:05")
 					if e.Status != ActivityRunning {
@@ -124,7 +124,7 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 						ContentStyle: core.Style{Padding: core.All(8)},
 						Children: []core.Node{core.Text{
 							Content: outText, Selectable: core.SelectableOn, TestID: "activity-output",
-							Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: ui.Colored(colors.Text),
+							Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text),
 						}},
 					}},
 				}
@@ -139,7 +139,7 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 					v.invalidate()
 				}}
 			closeBtn := ui.Button{Text: v.text("close_details"), Variant: ui.ButtonPrimary, TestID: "close", OnPress: v.closeDialog(&d.open)}
-			return []core.Node{clearBtn, ui.Spacer{}, closeBtn}
+			return []core.Node{clearBtn, core.Spacer(), closeBtn}
 		}})
 }
 

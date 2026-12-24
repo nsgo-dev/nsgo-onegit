@@ -88,7 +88,7 @@ func (v *View) toolbarActivityButton(cx *core.Scope) core.Node {
 				if running.Get() {
 					return ui.Spinner{Size: 14}
 				}
-				icon := ui.Icon(lucide.Activity, 15, colors.Muted)
+				icon := tintedIcon(lucide.Activity, 15, colors.Muted)
 				if !failed.Get() {
 					return icon
 				}
@@ -102,7 +102,7 @@ func (v *View) toolbarActivityButton(cx *core.Scope) core.Node {
 						Height:       core.Pt(5),
 						CornerRadius: 2.5,
 					},
-					StyleFunc: ui.Filled(colors.Danger),
+					StyleFunc: fillStyle(colors.Danger),
 				}
 				return core.View{
 					Style: core.Style{
@@ -142,7 +142,7 @@ func (v *View) toolbarActivityButton(cx *core.Scope) core.Node {
 					return core.Style{
 						Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
 						Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
-						FocusVisible: ui.FocusRing(cx, -2),
+						FocusVisible: ui.FocusRing(-2),
 					}
 				},
 				Children: []core.Node{glyph},
@@ -182,10 +182,10 @@ func (v *View) toolbarToolsButton(cx *core.Scope) core.Node {
 			return core.Style{
 				Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
 				Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
-				FocusVisible: ui.FocusRing(cx, -2),
+				FocusVisible: ui.FocusRing(-2),
 			}
 		},
-		Children: []core.Node{ui.Icon(lucide.Ellipsis, 15, colors.Muted)},
+		Children: []core.Node{tintedIcon(lucide.Ellipsis, 15, colors.Muted)},
 	}
 	return ui.Tooltip{Text: v.text("repo_actions_title"), Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
 }
@@ -240,7 +240,7 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 		if running.Get() {
 			return ui.Spinner{Size: 14}
 		}
-		return ui.Icon(icon, 15, colors.Text)
+		return tintedIcon(icon, 15, colors.Text)
 	})
 	children := []core.Node{
 		glyph,
@@ -264,7 +264,7 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 						FontVariant: core.FontTabularNums,
 						FlexShrink:  core.NoShrink,
 					},
-					StyleFunc: ui.Colored(colors.Accent),
+					StyleFunc: textStyle(colors.Accent),
 				}
 				return core.View{
 					Style: core.Style{
@@ -272,7 +272,7 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 						CornerRadius: 6,
 						FlexShrink:   core.NoShrink,
 					},
-					StyleFunc: ui.Filled(tints.Accent),
+					StyleFunc: fillStyle(tints.Accent),
 					Children:  []core.Node{chipText},
 				}
 			},
@@ -309,7 +309,7 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 				Color:        colors.Text(),
 				Hover:        &core.Style{Background: colors.Raised(), Shadows: ui.FinOf(cx).Raised().Shadows},
 				Active:       &core.Style{Background: colors.Pressed()},
-				FocusVisible: ui.FocusRing(cx, -1),
+				FocusVisible: ui.FocusRing(-1),
 			}
 		},
 		Children: children,

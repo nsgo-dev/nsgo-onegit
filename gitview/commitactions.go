@@ -248,7 +248,7 @@ func (v *View) pushTagDialogView(cx *core.Scope) core.Node {
 			remotes := v.remotes()
 			var options []ui.Option[string]
 			for _, remote := range remotes {
-				options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: ui.Icon(remoteIcon(v.repo.github, remote), 14, ui.Inherited)})
+				options = append(options, ui.Option[string]{Value: remote, Label: remote, Leading: tintedIcon(remoteIcon(v.repo.github, remote), 14, inheritedColor)})
 			}
 			nodes := []core.Node{formField(cx, refLabelWidth, v.text("ref_push_tag_tag"), nil, v.targetChoice(cx, refTarget{group: "tags", name: d.tag}))}
 			if len(remotes) == 0 {

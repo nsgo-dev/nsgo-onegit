@@ -399,7 +399,6 @@ func (s *settings) submitCloneDialog() {
 // cloneDialogView prompts for Remote URL, destination folder, and optional
 // folder name, running git clone off the engine.
 func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
-	colors := ui.ColorsOf(cx)
 	d := &s.cloneDialog
 	ready := func() bool {
 		s.track()
@@ -416,8 +415,7 @@ func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
 			Then: func(cx *core.Scope) core.Node {
 				return core.Text{
 					ContentFunc: func() string { s.track(); return d.problem },
-					Style:       core.Style{FontSize: 12},
-					StyleFunc:   ui.Colored(colors.Danger),
+					Style:       core.Style{FontSize: 12, Color: core.ColorDanger},
 				}
 			},
 		}
@@ -456,7 +454,7 @@ func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
 			Style: core.Style{Gap: 10},
 			Children: []core.Node{
 				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-					ui.Text(s.text("远程仓库地址"), 12, ui.Medium, colors.Muted),
+					core.Text{Content: s.text("远程仓库地址"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 					ui.Input{
 						Value:       func() string { s.track(); return d.url },
 						Label:       s.text("远程仓库地址"),
@@ -469,11 +467,11 @@ func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
 					},
 				}},
 				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-					ui.Text(s.text("目标目录"), 12, ui.Medium, colors.Muted),
+					core.Text{Content: s.text("目标目录"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 					destRow,
 				}},
 				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-					ui.Text(s.text("文件夹名称（可选）"), 12, ui.Medium, colors.Muted),
+					core.Text{Content: s.text("文件夹名称（可选）"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 					ui.Input{
 						Value: func() string { s.track(); return d.folderName },
 						Label: s.text("文件夹名称（可选）"),
@@ -596,7 +594,6 @@ func initGitRepository(ctx context.Context, dir, templateKey string) error {
 // initDialogView prompts for a directory and optional .gitignore template,
 // running git init off the engine.
 func (s *settings) initDialogView(cx *core.Scope) core.Node {
-	colors := ui.ColorsOf(cx)
 	d := &s.initDialog
 	ready := func() bool { s.track(); return !d.running && strings.TrimSpace(d.dir) != "" }
 	disabled := func() bool { s.track(); return d.running }
@@ -618,8 +615,7 @@ func (s *settings) initDialogView(cx *core.Scope) core.Node {
 			Then: func(cx *core.Scope) core.Node {
 				return core.Text{
 					ContentFunc: func() string { s.track(); return d.problem },
-					Style:       core.Style{FontSize: 12},
-					StyleFunc:   ui.Colored(colors.Danger),
+					Style:       core.Style{FontSize: 12, Color: core.ColorDanger},
 				}
 			},
 		}
@@ -664,11 +660,11 @@ func (s *settings) initDialogView(cx *core.Scope) core.Node {
 			Style: core.Style{Gap: 10},
 			Children: []core.Node{
 				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-					ui.Text(s.text("文件夹"), 12, ui.Medium, colors.Muted),
+					core.Text{Content: s.text("文件夹"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 					dirRow,
 				}},
 				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-					ui.Text(s.text(".gitignore 模板"), 12, ui.Medium, colors.Muted),
+					core.Text{Content: s.text(".gitignore 模板"), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 					ui.Select[string]{
 						Options:  options,
 						Value:    func() string { s.track(); return d.gitignore },

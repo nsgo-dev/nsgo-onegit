@@ -174,7 +174,7 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 			}
 			refreshBtn := v.iconButton(v.text("refresh"), lucide.RefreshCw, 26, nil,
 				v.is(func() bool { return d.loading }), v.reloadLFS, "lfs-refresh")
-			header := row(8, tabs, ui.Spacer{}, refreshBtn)
+			header := row(8, tabs, core.Spacer(), refreshBtn)
 			// The content rebuilds only when what it shows changes, so a
 			// window update keeps the field being typed in and the button
 			// being pressed.
@@ -259,7 +259,7 @@ func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 							TestID:   "lfs-force-unlock-" + strconv.Itoa(idx),
 							Disabled: v.is(func() bool { return !v.canSync() }),
 							OnPress:  func() { v.lfsUnlockFile(lock.Path, true) }}
-						lockItems := []core.Node{ui.Icon(lucide.Lock, 13, colors.Warn), p, owner}
+						lockItems := []core.Node{tintedIcon(lucide.Lock, 13, colors.Warn), p, owner}
 						if !v.opts.ReadOnly {
 							lockItems = append(lockItems, unlockBtn, forceBtn)
 						}

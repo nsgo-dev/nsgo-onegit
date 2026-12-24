@@ -29,18 +29,18 @@ func (s *settings) openCommands() {
 // field.
 func (s *settings) commandTrigger(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
-	hint := ui.Text(cx.KeyLabel("mod+p"), 11.5, ui.Regular, colors.Muted)
+	hint := core.Text{Content: cx.KeyLabel("mod+p"), Style: core.Style{FontSize: 11.5, FontWeight: ui.Regular, Color: core.ColorTextMuted}}
 	hint.MaxLines, hint.Style.FlexShrink = 1, core.NoShrink
-	label := ui.Text(s.text("搜索…"), 12, ui.Regular, colors.Muted)
+	label := core.Text{Content: s.text("搜索…"), Style: core.Style{FontSize: 12, FontWeight: ui.Regular, Color: core.ColorTextMuted}}
 	label.MaxLines, label.Style.FlexGrow, label.Style.FlexShrink, label.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
 	return base.Button{Label: s.text("搜索项目与设置"), TestID: "command-trigger", OnPress: func(core.PressEvent) { s.openCommands() },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(28), Padding: core.Symmetric(0, 8),
 			FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), CornerRadius: 8, BorderWidth: 1},
 		StyleFunc: func() core.Style {
 			return core.Style{Background: ui.Alpha(colors.Surface(), .5), BorderColor: colors.Border(),
-				Hover: &core.Style{BorderColor: ui.Alpha(colors.Text(), .25)}, FocusVisible: ui.FocusRing(cx, -1)}
+				Hover: &core.Style{BorderColor: ui.Alpha(colors.Text(), .25)}, FocusVisible: ui.FocusRing(-1)}
 		},
-		Children: []core.Node{ui.Icon(lucide.Search, 14, colors.Muted), label, hint}}
+		Children: []core.Node{core.Icon{SVGFunc: lucide.Search, Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), Color: core.ColorTextMuted}}, label, hint}}
 }
 
 // command is a palette item and what choosing it does.

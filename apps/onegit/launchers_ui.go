@@ -332,7 +332,6 @@ func (s *settings) externalToolSetting(kind, label string) core.Node {
 		placeholder = "/path/to/merge $BASE $LOCAL $REMOTE $MERGED"
 	}
 	return core.Func(func(cx *core.Scope) core.Node {
-		colors := ui.ColorsOf(cx)
 		picker := region(cx, key, func(cx *core.Scope) core.Node {
 			choices := []string{""}
 			for _, t := range s.installedTools {
@@ -364,7 +363,7 @@ func (s *settings) externalToolSetting(kind, label string) core.Node {
 				return core.View{
 					Style: core.Style{Gap: 4, Width: core.Pct(100)},
 					Children: []core.Node{
-						ui.Text(s.text("自定义命令模板"), 11.5, ui.Regular, colors.Muted),
+						core.Text{Content: s.text("自定义命令模板"), Style: core.Style{FontSize: 11.5, FontWeight: ui.Regular, Color: core.ColorTextMuted}},
 						ui.Input{
 							Value:       commandValue,
 							Label:       s.text("自定义命令模板"),

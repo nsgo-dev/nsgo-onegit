@@ -261,7 +261,7 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 				if d.creating {
 					backBtn := ui.Button{Text: v.text("pr_back_to_list"), Variant: ui.ButtonGhost, Size: ui.SizeSmall, TestID: "pr-create-back",
 						OnPress: func() { d.creating = false; d.createErr = ""; v.invalidate() }}
-					header := row(8, line(v.text("pr_create_title"), 13, ui.Bold, colors.Text), ui.Spacer{}, backBtn)
+					header := row(8, line(v.text("pr_create_title"), 13, ui.Bold, colors.Text), core.Spacer(), backBtn)
 					bodyInput := ui.Input{Multiline: true, Label: v.text("pr_body_label"), Placeholder: v.text("pr_body_placeholder"),
 						TestID: "pr-create-body", Value: func() string { v.watch(); return d.body },
 						OnChange: func(s string) { d.body = s; v.edited() },
@@ -282,7 +282,7 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 						formField(cx, remoteLabelWidth, v.text("pr_body_label"), nil, bodyInput),
 						v.formOption(remoteLabelWidth, &d.draft, v.text("pr_draft"), nil),
 						errNode,
-						row(8, ui.Spacer{}, submitBtn),
+						row(8, core.Spacer(), submitBtn),
 					}}
 				}
 				var toolbarItems []core.Node
@@ -293,7 +293,7 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 				toolbarItems = append(toolbarItems,
 					ui.Button{Text: v.text("pr_open_list_web"), Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "pr-open-web",
 						OnPress: func() { v.openURL(cx, client.ListPRsURL()) }},
-					ui.Spacer{},
+					core.Spacer(),
 					v.iconButton(v.text("refresh"), lucide.RefreshCw, 26, nil, v.is(func() bool { return d.loading }), v.reloadPRs, "pr-refresh"),
 				)
 				toolbar := row(6, toolbarItems...)
@@ -382,7 +382,7 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 }
 
 func prBadge(cx *core.Scope, label string, colorFn func() core.Color) core.Node {
-	t := ui.Text(label, 10.5, ui.Medium, colorFn)
+	t := styledText(label, 10.5, ui.Medium, colorFn)
 	t.MaxLines = 1
 	return core.View{
 		Style: core.Style{Padding: core.Symmetric(1, 6), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink},

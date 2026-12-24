@@ -294,7 +294,7 @@ func (v *View) interactiveRebaseDialogView(cx *core.Scope) core.Node {
 					Padding:    core.Symmetric(0, 10),
 					FlexShrink: core.NoShrink,
 				},
-				StyleFunc: ui.Filled(colors.Inset),
+				StyleFunc: fillStyle(colors.Inset),
 				Children:  []core.Node{headerAction, headerCommit, headerAuthor, headerSpacer},
 			}
 
@@ -403,7 +403,7 @@ func (v *View) interactiveRebaseDialogView(cx *core.Scope) core.Node {
 				Children: []core.Node{
 					autostash,
 					resetBtn,
-					ui.Spacer{},
+					core.Spacer(),
 					v.cancelButton(&d.open),
 					v.confirmButton(v.text("rebase_confirm"), ready, v.runInteractiveRebase, "confirm"),
 				},
@@ -542,7 +542,7 @@ func (v *View) interactiveRebaseRow(cx *core.Scope, i int) core.Node {
 					return core.Style{Color: fg}
 				},
 			},
-			ui.Icon(lucide.ChevronDown, 11, func() core.Color {
+			tintedIcon(lucide.ChevronDown, 11, func() core.Color {
 				_, _, fg := rebaseActionColors(cx, action)
 				return fg
 			}),
@@ -565,7 +565,7 @@ func (v *View) interactiveRebaseRow(cx *core.Scope, i int) core.Node {
 	}
 	var commitChildren []core.Node
 	if isSquash {
-		commitChildren = append(commitChildren, ui.Icon(lucide.CornerLeftUp, 12, colors.Info))
+		commitChildren = append(commitChildren, tintedIcon(lucide.CornerLeftUp, 12, colors.Info))
 	}
 	commitChildren = append(commitChildren, hash, subject)
 	commitStyle := core.Style{

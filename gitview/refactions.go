@@ -971,7 +971,7 @@ func (v *View) refActionDialog(cx *core.Scope) core.Node {
 				v.watch()
 				_, p := v.actionReady()
 				return p
-			}, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)}
+			}, Style: core.Style{FontSize: 13}, StyleFunc: textStyle(colors.Danger)}
 			return append(nodes, problem)
 		},
 		actions: func(cx *core.Scope) []core.Node {
@@ -1035,7 +1035,7 @@ func (v *View) targetChoice(cx *core.Scope, t refTarget) core.Node {
 	case "commit":
 		hash := line(t.name, 13, ui.Regular, colors.Muted)
 		hash.Style.FlexShrink = core.NoShrink
-		return row(8, ui.Icon(lucide.GitCommitVertical, 14, colors.Muted), hash, line(t.subject, 13, ui.Regular, colors.Text))
+		return row(8, tintedIcon(lucide.GitCommitVertical, 14, colors.Muted), hash, line(t.subject, 13, ui.Regular, colors.Text))
 	case "remotes":
 		icon = remoteIcon(v.repo.github, refRemote(v.repo.github, t.name))
 	case "tags":
