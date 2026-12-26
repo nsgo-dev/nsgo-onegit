@@ -95,20 +95,28 @@ func (v *View) chosenCommits(menuCommit Commit) []Commit {
 		return nil
 	}
 	found := false
-	var commits []Commit
+	type indexedCommit struct {
+		idx    int
+		commit Commit
+	}
+	chosen := make([]indexedCommit, 0, len(hashes))
 	for _, hash := range hashes {
 		if hash == menuCommit.Hash {
 			found = true
 		}
-		if i := commitIndex(v.repo.commits, hash); i >= 0 {
-			commits = append(commits, v.repo.commits[i])
+		if i := v.commitIndex(hash); i >= 0 {
+			chosen = append(chosen, indexedCommit{idx: i, commit: v.repo.commits[i]})
 		}
 	}
 	if !found {
 		return nil
 	}
-	slices.SortStableFunc(commits, func(a, b Commit) int {
-		return commitIndex(v.repo.commits, b.Hash) - commitIndex(v.repo.commits, a.Hash)
+	slices.SortStableFunc(chosen, func(a, b indexedCommit) int {
+		return b.idx - a.idx
 	})
+	commits := make([]Commit, len(chosen))
+	for i, c := range chosen {
+		commits[i] = c.commit
+	}
 	return commits
 }

@@ -208,7 +208,7 @@ func (v *View) parentField(cx *core.Scope, commit Commit, parent *int) core.Node
 // commitLabel names a commit by its short hash and subject when the history
 // read holds it.
 func (v *View) commitLabel(hash string) string {
-	if i := commitIndex(v.repo.commits, hash); i >= 0 {
+	if i := v.commitIndex(hash); i >= 0 {
 		commit := v.repo.commits[i]
 		return commit.Short + " " + commit.Subject
 	}

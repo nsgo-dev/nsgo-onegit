@@ -10,27 +10,27 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// fileKind is a file type's icon and color; an empty color uses the muted
+// fileKind is a file type's icon and color; a nil color uses the muted
 // text color.
 type fileKind struct {
 	icon  func() *core.SVG
-	color string
+	color func() core.Color
 }
 
 // File type colors follow each ecosystem's own, darkened where needed to
 // read on both light and dark backgrounds.
-const (
-	goColor     = "#00ADD8"
-	reactColor  = "#149ECA"
-	tsColor     = "#3178C6"
-	jsColor     = "#D4A72C"
-	gitColor    = "#F05032"
-	mdColor     = "#519ABA"
-	npmColor    = "#CB3837"
-	imageColor  = "#A074C4"
-	shellColor  = "#4EAA25"
-	configColor = "#8D8D8D"
-	styleColor  = "#C6538C"
+var (
+	goColor     = fixedColor(core.RGB(0x00ADD8))
+	reactColor  = fixedColor(core.RGB(0x149ECA))
+	tsColor     = fixedColor(core.RGB(0x3178C6))
+	jsColor     = fixedColor(core.RGB(0xD4A72C))
+	gitColor    = fixedColor(core.RGB(0xF05032))
+	mdColor     = fixedColor(core.RGB(0x519ABA))
+	npmColor    = fixedColor(core.RGB(0xCB3837))
+	imageColor  = fixedColor(core.RGB(0xA074C4))
+	shellColor  = fixedColor(core.RGB(0x4EAA25))
+	configColor = fixedColor(core.RGB(0x8D8D8D))
+	styleColor  = fixedColor(core.RGB(0xC6538C))
 )
 
 // fileNames match whole names, case-insensitively, before extensions.
@@ -75,7 +75,7 @@ var fileExtensions = map[string]fileKind{
 	".md":       {lucide.FileText, mdColor},
 	".mdx":      {lucide.FileText, mdColor},
 	".markdown": {lucide.FileText, mdColor},
-	".txt":      {lucide.FileText, ""},
+	".txt":      {lucide.FileText, nil},
 	".json":     {lucide.FileBraces, jsColor},
 	".yaml":     {lucide.FileCog, configColor},
 	".yml":      {lucide.FileCog, configColor},
@@ -120,16 +120,15 @@ func fileKindOf(name string) fileKind {
 	if k, ok := fileExtensions[path.Ext(lower)]; ok {
 		return k
 	}
-	return fileKind{lucide.File, ""}
+	return fileKind{lucide.File, nil}
 }
 
 // fileIcon is a file's type icon, as code editors' file trees show.
 func fileIcon(cx *core.Scope, name string, size core.Points) core.Node {
 	k := fileKindOf(name)
-	color := ui.ColorsOf(cx).Muted
-	if k.color != "" {
-		c, _ := core.ParseColor(k.color)
-		color = fixedColor(c)
+	color := k.color
+	if color == nil {
+		color = ui.ColorsOf(cx).Muted
 	}
 	return core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{tintedIcon(k.icon, size, color)}}
 }

@@ -26,9 +26,10 @@ func filterSubmodules(list []Submodule, query string) []Submodule {
 	if query == "" {
 		return list
 	}
+	ascii := isASCII(query)
 	var kept []Submodule
 	for _, s := range list {
-		if strings.Contains(strings.ToLower(s.Path), query) || strings.Contains(strings.ToLower(s.URL), query) {
+		if containsFoldPrepared(s.Path, query, ascii) || containsFoldPrepared(s.URL, query, ascii) {
 			kept = append(kept, s)
 		}
 	}

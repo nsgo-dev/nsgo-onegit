@@ -196,7 +196,7 @@ func (v *View) restoreItems(g *menuGroups, commit string, files []FileChange, di
 	if len(files) == 0 && dir == "" {
 		return
 	}
-	i := commitIndex(v.repo.commits, commit)
+	i := v.commitIndex(commit)
 	if i < 0 {
 		return
 	}

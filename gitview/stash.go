@@ -287,9 +287,10 @@ func filterStashes(stashes []Stash, query string) []Stash {
 	if query == "" {
 		return stashes
 	}
+	ascii := isASCII(query)
 	var kept []Stash
 	for _, s := range stashes {
-		if strings.Contains(strings.ToLower(s.Message), query) {
+		if containsFoldPrepared(s.Message, query, ascii) {
 			kept = append(kept, s)
 		}
 	}

@@ -25,8 +25,8 @@ func (v *View) pinnedRoot() string {
 func findRefNode(nodes []*refNode, name string) *refNode {
 	for _, n := range nodes {
 		if n.children != nil {
-			if found := findRefNode(n.children, name); found != nil {
-				return found
+			if len(name) > len(n.path) && name[len(n.path)] == '/' && strings.HasPrefix(name, n.path) {
+				return findRefNode(n.children, name)
 			}
 			continue
 		}

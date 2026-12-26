@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
@@ -266,28 +267,181 @@ func (g Git) HeadAncestors(path string) (map[string]bool, error) {
 	return ancestors, nil
 }
 
+var rfc3339FixedZones [2880]atomic.Pointer[time.Location]
+
+func fixedZoneMinutes(offsetMin int) *time.Location {
+	idx := offsetMin + 1440
+	if idx < 0 || idx >= len(rfc3339FixedZones) {
+		return time.FixedZone("", offsetMin*60)
+	}
+	if loc := rfc3339FixedZones[idx].Load(); loc != nil {
+		return loc
+	}
+	loc := time.FixedZone("", offsetMin*60)
+	rfc3339FixedZones[idx].Store(loc)
+	return loc
+}
+
+func parse2Digits(a, b byte) (int, bool) {
+	if a < '0' || a > '9' || b < '0' || b > '9' {
+		return 0, false
+	}
+	return int(a-'0')*10 + int(b-'0'), true
+}
+
+func daysInMonth(year, month int) int {
+	switch month {
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+			return 29
+		}
+		return 28
+	default:
+		return 31
+	}
+}
+
+// parseRFC3339Fast parses standard Git ISO-8601/RFC3339 timestamps
+// ("YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DDTHH:MM:SS±HH:MM") without allocating,
+// falling back to time.Parse for non-standard forms.
+func parseRFC3339Fast(s string) (time.Time, error) {
+	n := len(s)
+	if (n != 20 && n != 25) || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		return time.Parse(time.RFC3339, s)
+	}
+	y1, ok1 := parse2Digits(s[0], s[1])
+	y2, ok2 := parse2Digits(s[2], s[3])
+	mon, ok3 := parse2Digits(s[5], s[6])
+	day, ok4 := parse2Digits(s[8], s[9])
+	hour, ok5 := parse2Digits(s[11], s[12])
+	min, ok6 := parse2Digits(s[14], s[15])
+	sec, ok7 := parse2Digits(s[17], s[18])
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
+		return time.Parse(time.RFC3339, s)
+	}
+	year := y1*100 + y2
+	if mon < 1 || mon > 12 || day < 1 || day > daysInMonth(year, mon) || hour > 23 || min > 59 || sec > 59 {
+		return time.Parse(time.RFC3339, s)
+	}
+	var loc *time.Location
+	if n == 20 {
+		if s[19] != 'Z' {
+			return time.Parse(time.RFC3339, s)
+		}
+		loc = time.UTC
+	} else {
+		sign := 1
+		switch s[19] {
+		case '+':
+		case '-':
+			sign = -1
+		default:
+			return time.Parse(time.RFC3339, s)
+		}
+		if s[22] != ':' {
+			return time.Parse(time.RFC3339, s)
+		}
+		tzH, okH := parse2Digits(s[20], s[21])
+		tzM, okM := parse2Digits(s[23], s[24])
+		if !okH || !okM || tzH > 23 || tzM > 59 {
+			return time.Parse(time.RFC3339, s)
+		}
+		loc = fixedZoneMinutes(sign * (tzH*60 + tzM))
+	}
+	return time.Date(year, time.Month(mon), day, hour, min, sec, 0, loc), nil
+}
+
 func parseCommits(out string) []Commit {
-	var commits []Commit
-	for record := range strings.SplitSeq(out, "\x00") {
-		fields := strings.Split(strings.TrimLeft(record, "\n"), "\x1f")
-		if len(fields) < 13 || fields[0] == "" {
+	if out == "" {
+		return nil
+	}
+	est := strings.Count(out, "\x00")
+	commits := make([]Commit, 0, est)
+	parentSlab := make([]string, 0, est+est/8)
+	for len(out) > 0 {
+		var record string
+		if idx := strings.IndexByte(out, 0); idx >= 0 {
+			record, out = out[:idx], out[idx+1:]
+		} else {
+			record, out = out, ""
+		}
+		for len(record) > 0 && record[0] == '\n' {
+			record = record[1:]
+		}
+		if record == "" {
 			continue
 		}
-		authored, _ := time.Parse(time.RFC3339, fields[6])
-		committed, _ := time.Parse(time.RFC3339, fields[9])
-		c := Commit{
-			Hash: fields[0], Short: fields[1], Parents: strings.Fields(fields[2]),
-			Author: fields[4], AuthorEmail: fields[5], AuthorDate: authored,
-			Committer: fields[7], CommitterEmail: fields[8], CommitDate: committed,
-			CoAuthors: parseCoAuthors(fields[10]),
-			Subject:   fields[11], Body: strings.TrimSpace(strings.Join(fields[12:], "\x1f")),
+		var fields [12]string
+		ok := true
+		for i := range fields {
+			sep := strings.IndexByte(record, '\x1f')
+			if sep < 0 {
+				ok = false
+				break
+			}
+			fields[i] = record[:sep]
+			record = record[sep+1:]
 		}
-		for ref := range strings.SplitSeq(fields[3], ", ") {
-			if ref != "" {
-				c.Refs = append(c.Refs, ref)
+		if !ok || fields[0] == "" {
+			continue
+		}
+		authored, _ := parseRFC3339Fast(fields[6])
+		committed := authored
+		if fields[9] != fields[6] {
+			committed, _ = parseRFC3339Fast(fields[9])
+		}
+		var parents []string
+		if p := fields[2]; p != "" {
+			start := len(parentSlab)
+			if strings.IndexByte(p, ' ') < 0 && strings.IndexByte(p, '\t') < 0 {
+				parentSlab = append(parentSlab, p)
+				parents = parentSlab[start : start+1 : start+1]
+			} else {
+				for len(p) > 0 {
+					for len(p) > 0 && (p[0] == ' ' || p[0] == '\t') {
+						p = p[1:]
+					}
+					if p == "" {
+						break
+					}
+					end := 0
+					for end < len(p) && p[end] != ' ' && p[end] != '\t' {
+						end++
+					}
+					parentSlab = append(parentSlab, p[:end])
+					p = p[end:]
+				}
+				if len(parentSlab) > start {
+					parents = parentSlab[start:len(parentSlab):len(parentSlab)]
+				}
 			}
 		}
-		commits = append(commits, c)
+		var refs []string
+		if r := fields[3]; r != "" {
+			for {
+				ref, rest, hasMore := strings.Cut(r, ", ")
+				if ref != "" {
+					refs = append(refs, ref)
+				}
+				if !hasMore {
+					break
+				}
+				r = rest
+			}
+		}
+		var coAuthors []Person
+		if fields[10] != "" {
+			coAuthors = parseCoAuthors(fields[10])
+		}
+		commits = append(commits, Commit{
+			Hash: fields[0], Short: fields[1], Parents: parents, Refs: refs,
+			Author: fields[4], AuthorEmail: fields[5], AuthorDate: authored,
+			Committer: fields[7], CommitterEmail: fields[8], CommitDate: committed,
+			CoAuthors: coAuthors,
+			Subject:   fields[11], Body: strings.TrimSpace(record),
+		})
 	}
 	return commits
 }
@@ -295,6 +449,9 @@ func parseCommits(out string) []Commit {
 // parseCoAuthors reads trailer values such as "Name <email>", separated by
 // U+001E, skipping repeated addresses.
 func parseCoAuthors(values string) []Person {
+	if values == "" {
+		return nil
+	}
 	var people []Person
 	for value := range strings.SplitSeq(values, "\x1e") {
 		var p Person
@@ -344,35 +501,63 @@ func (g Git) Refs(path string) (Refs, error) {
 		return Refs{}, err
 	}
 	var refs Refs
-	for line := range strings.Lines(out) {
-		fields := strings.Split(strings.TrimRight(line, "\n"), "\x00")
-		if len(fields) < 6 {
+	for len(out) > 0 {
+		var line string
+		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
+			line, out = out[:idx], out[idx+1:]
+		} else {
+			line, out = out, ""
+		}
+		f0, rest, ok := strings.Cut(line, "\x00")
+		if !ok {
 			continue
 		}
-		ref := Ref{Hash: fields[1]}
-		if fields[2] != "" {
-			ref.Hash = fields[2]
+		f1, rest, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			continue
 		}
-		if len(fields) >= 7 {
-			if ts, err := strconv.ParseInt(strings.TrimSpace(fields[6]), 10, 64); err == nil && ts > 0 {
-				ref.Date = time.Unix(ts, 0)
+		f2, rest, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			continue
+		}
+		f3, rest, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			continue
+		}
+		f4, rest, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			continue
+		}
+		f5, f6, hasDate := strings.Cut(rest, "\x00")
+		ref := Ref{Hash: f1}
+		if f2 != "" {
+			ref.Hash = f2
+		}
+		if hasDate {
+			if tsStr := strings.TrimSpace(f6); tsStr != "" {
+				if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil && ts > 0 {
+					ref.Date = time.Unix(ts, 0)
+				}
 			}
 		}
-		var ok bool
 		switch {
-		case strings.HasPrefix(fields[0], "refs/heads/"):
-			ref.Name = strings.TrimPrefix(fields[0], "refs/heads/")
-			if branch, ok := strings.CutPrefix(fields[4], "refs/heads/"); ok && fields[3] != "" && fields[3] != "." && fields[5] != "[gone]" {
-				ref.Upstream = RemoteBranch{fields[3], branch}
-				ref.Ahead, ref.Behind = trackCounts(fields[5])
+		case strings.HasPrefix(f0, "refs/heads/"):
+			ref.Name = f0[len("refs/heads/"):]
+			if branch, ok := strings.CutPrefix(f4, "refs/heads/"); ok && f3 != "" && f3 != "." && f5 != "[gone]" {
+				ref.Upstream = RemoteBranch{f3, branch}
+				if f5 != "" {
+					ref.Ahead, ref.Behind = trackCounts(f5)
+				}
 			}
 			refs.Branches = append(refs.Branches, ref)
-		case strings.HasPrefix(fields[0], "refs/remotes/"):
-			if ref.Name, ok = strings.CutPrefix(fields[0], "refs/remotes/"); ok && !strings.HasSuffix(ref.Name, "/HEAD") {
+		case strings.HasPrefix(f0, "refs/remotes/"):
+			name := f0[len("refs/remotes/"):]
+			if !strings.HasSuffix(name, "/HEAD") {
+				ref.Name = name
 				refs.Remotes = append(refs.Remotes, ref)
 			}
-		case strings.HasPrefix(fields[0], "refs/tags/"):
-			ref.Name = strings.TrimPrefix(fields[0], "refs/tags/")
+		case strings.HasPrefix(f0, "refs/tags/"):
+			ref.Name = f0[len("refs/tags/"):]
 			refs.Tags = append(refs.Tags, ref)
 		}
 	}
@@ -382,12 +567,21 @@ func (g Git) Refs(path string) (Refs, error) {
 // trackCounts reads the ahead and behind counts of a branch's
 // %(upstream:track), such as "[ahead 1, behind 2]".
 func trackCounts(track string) (ahead, behind int) {
-	for part := range strings.SplitSeq(strings.Trim(track, "[]"), ", ") {
+	track = strings.Trim(track, "[]")
+	if track == "" {
+		return 0, 0
+	}
+	for {
+		part, rest, more := strings.Cut(track, ", ")
 		if n, ok := strings.CutPrefix(part, "ahead "); ok {
 			ahead, _ = strconv.Atoi(n)
 		} else if n, ok := strings.CutPrefix(part, "behind "); ok {
 			behind, _ = strconv.Atoi(n)
 		}
+		if !more {
+			break
+		}
+		track = rest
 	}
 	return ahead, behind
 }
@@ -688,6 +882,16 @@ func (g Git) withUntracked(changes Changes, files, untracked []FileChange) []Fil
 	return files
 }
 
+func nextNulField(s string) (field, rest string, ok bool) {
+	if s == "" {
+		return "", "", false
+	}
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		return s[:i], s[i+1:], true
+	}
+	return s, "", true
+}
+
 // diffFiles lists the files a diff command reports, with their changed
 // lines. diff is the command and its revisions, as "diff" and a commit.
 func (g Git) diffFiles(top string, diff ...string) ([]FileChange, error) {
@@ -696,24 +900,30 @@ func (g Git) diffFiles(top string, diff ...string) ([]FileChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	var files []FileChange
-	fields := strings.Split(string(out), "\x00")
-	for i := 0; i+1 < len(fields); {
-		status := fields[i]
-		if status == "" {
+	s := string(out)
+	files := make([]FileChange, 0, bytes.Count(out, []byte{0})/2)
+	for {
+		status, rest, ok := nextNulField(s)
+		if !ok || status == "" {
 			break
 		}
-		f := FileChange{Status: status[0], Path: fields[i+1], OldPath: fields[i+1]}
-		i += 2
-		if (f.Status == 'R' || f.Status == 'C') && i < len(fields) {
-			f.Path = fields[i]
-			i++
+		p1, rest, ok := nextNulField(rest)
+		if !ok {
+			break
+		}
+		f := FileChange{Status: status[0], Path: p1, OldPath: p1}
+		if f.Status == 'R' || f.Status == 'C' {
+			if p2, rest2, ok2 := nextNulField(rest); ok2 {
+				f.Path = p2
+				rest = rest2
+			}
 		}
 		if f.Status == 'C' {
 			// A copy leaves its source in place, so it shows as an addition.
 			f.Status, f.OldPath = 'A', f.Path
 		}
 		files = append(files, f)
+		s = rest
 	}
 	return files, g.countLines(top, files, diff)
 }
@@ -726,27 +936,63 @@ func (g Git) countLines(top string, files []FileChange, diff []string) error {
 		return err
 	}
 	type counts struct{ added, deleted int }
-	lines := map[string]counts{}
-	fields := strings.Split(string(out), "\x00")
-	for i := 0; i < len(fields) && fields[i] != ""; i++ {
-		parts := strings.SplitN(fields[i], "\t", 3)
-		if len(parts) != 3 {
+	var lines map[string]counts
+	inOrder := true
+	idx := 0
+	s := string(out)
+	for {
+		field, rest, ok := nextNulField(s)
+		if !ok || field == "" {
 			break
 		}
-		path := parts[2]
-		if path == "" && i+2 < len(fields) {
+		addStr, afterAdd, ok1 := strings.Cut(field, "\t")
+		if !ok1 {
+			break
+		}
+		delStr, path, ok2 := strings.Cut(afterAdd, "\t")
+		if !ok2 {
+			break
+		}
+		if path == "" {
 			// A rename lists its old path, then its new one.
-			path = fields[i+2]
-			i += 2
+			_, afterOld, okOld := nextNulField(rest)
+			if okOld {
+				if newPath, afterNew, okNew := nextNulField(afterOld); okNew {
+					path = newPath
+					rest = afterNew
+				}
+			}
 		}
 		// Binary files report "-", which counts as zero.
-		added, _ := strconv.Atoi(parts[0])
-		deleted, _ := strconv.Atoi(parts[1])
-		lines[path] = counts{added, deleted}
+		var added, deleted int
+		if addStr != "-" {
+			added, _ = strconv.Atoi(addStr)
+		}
+		if delStr != "-" {
+			deleted, _ = strconv.Atoi(delStr)
+		}
+		if inOrder {
+			if idx < len(files) && files[idx].Path == path {
+				files[idx].Added, files[idx].Deleted = added, deleted
+				idx++
+			} else {
+				inOrder = false
+				lines = make(map[string]counts, len(files))
+				for j := 0; j < idx; j++ {
+					lines[files[j].Path] = counts{files[j].Added, files[j].Deleted}
+				}
+				lines[path] = counts{added, deleted}
+			}
+		} else {
+			lines[path] = counts{added, deleted}
+		}
+		s = rest
 	}
-	for i := range files {
-		c := lines[files[i].Path]
-		files[i].Added, files[i].Deleted = c.added, c.deleted
+	if !inOrder {
+		for i := range files {
+			c := lines[files[i].Path]
+			files[i].Added, files[i].Deleted = c.added, c.deleted
+		}
 	}
 	return nil
 }

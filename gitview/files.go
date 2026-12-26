@@ -96,9 +96,12 @@ func (p *filePane) rowDir(key string) string {
 
 // keyArea is the area whose list shows the row of key.
 func keyArea(key string) Area {
-	for area, prefix := range areaKeys {
-		if strings.HasPrefix(key, prefix) {
-			return area
+	if len(key) > 0 && key[0] == 0 {
+		if strings.HasPrefix(key, areaKeys[AreaStaged]) {
+			return AreaStaged
+		}
+		if strings.HasPrefix(key, areaKeys[AreaUnstaged]) {
+			return AreaUnstaged
 		}
 	}
 	return AreaAll
@@ -399,7 +402,7 @@ func (v *View) fileTree(cx *core.Scope, p *filePane, empty string) core.Node {
 							g.item(v.text("collapse_all"), false, func() { v.setFilePaneExpanded(p, AreaAll, false) })
 						}
 						if p == v.history.changes && v.history.selected != "" {
-							if idx := commitIndex(v.repo.commits, v.history.selected); idx >= 0 {
+							if idx := v.commitIndex(v.history.selected); idx >= 0 {
 								c := v.repo.commits[idx]
 								g.group()
 								g.item(v.text("save_commit_patch"), !v.canSync(), func() { v.saveCommitPatch(c) })
