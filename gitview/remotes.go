@@ -42,7 +42,7 @@ func (v *View) headTarget() (refTarget, bool) {
 // commits, else headTarget.
 func (v *View) selectedOrHeadTarget() (refTarget, bool) {
 	if v.section == sectionCommits && v.history.selected != "" {
-		if i := commitIndex(v.repo.commits, v.history.selected); i >= 0 {
+		if i := v.commitIndex(v.history.selected); i >= 0 {
 			return commitTarget(v.repo.commits[i]), true
 		}
 	}

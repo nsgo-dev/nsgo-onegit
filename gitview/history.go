@@ -86,18 +86,41 @@ func (v *View) clearHistory() {
 func (v *View) applyHistory() {
 	h := &v.history
 	h.matches, h.searched = searchCommits(v.repo.commits, h.search), h.search
-	h.match = max(0, slices.Index(h.matches, commitIndex(v.repo.commits, h.selected)))
+	h.match = max(0, slices.Index(h.matches, v.commitIndex(h.selected)))
 	target := h.selected
 	if h.reveal != "" {
 		target, h.reveal = h.reveal, ""
 	}
-	if commitIndex(v.repo.commits, target) < 0 {
+	if v.commitIndex(target) < 0 {
 		target = ""
 		if len(v.repo.commits) > 0 {
 			target = v.repo.commits[0].Hash
 		}
 	}
 	v.showCommit(target)
+}
+
+func (v *View) commitIndex(hash string) int {
+	if hash == "" {
+		return -1
+	}
+	if len(v.repo.commitByHash) == len(v.repo.commits) && len(v.repo.commits) > 0 {
+		if i, ok := v.repo.commitByHash[hash]; ok && i < len(v.repo.commits) && v.repo.commits[i].Hash == hash {
+			return i
+		}
+		return -1
+	}
+	return commitIndex(v.repo.commits, hash)
+}
+
+func (v *View) repoGraphCommits() []commitgraph.Commit {
+	commits := v.repo.commits
+	if len(v.repo.graphCommits) == len(commits) && (len(commits) == 0 || v.repo.graphCommits[0].Hash == commits[0].Hash) {
+		return v.repo.graphCommits
+	}
+	gc := graphCommits(commits)
+	v.repo.graphCommits = gc
+	return gc
 }
 
 func commitIndex(commits []Commit, hash string) int {
@@ -125,45 +148,67 @@ func graphCommits(commits []Commit) []commitgraph.Commit {
 // history, or -1 when it has no shown row.
 func (v *View) graphColumn(index int) int {
 	h := &v.history
-	if h.graph == nil {
+	if h.graph == nil || index < 0 {
 		return -1
 	}
-	for i := range core.Untracked(v.cx, h.graph.Len) {
-		if item := core.Untracked(v.cx, func() commitgraph.Item { return h.graph.At(i) }); item.Index == index {
-			return item.Row.Column
+	return core.Untracked(v.cx, func() int {
+		n := h.graph.Len()
+		if index < n {
+			if item := h.graph.At(index); item.Index == index {
+				return item.Row.Column
+			}
 		}
-	}
-	return -1
+		for i := range n {
+			if item := h.graph.At(i); item.Index == index {
+				return item.Row.Column
+			}
+		}
+		return -1
+	})
 }
 
 // shownRow is the row of hash in the shown history, -1 when it has none.
 func (v *View) shownRow(hash string) int {
 	h := &v.history
 	if h.graph == nil {
-		return commitIndex(v.repo.commits, hash)
+		return v.commitIndex(hash)
 	}
-	for i := range core.Untracked(v.cx, h.graph.Len) {
-		if core.Untracked(v.cx, func() commitgraph.Item { return h.graph.At(i) }).Hash == hash {
-			return i
+	return core.Untracked(v.cx, func() int {
+		n := h.graph.Len()
+		if n == len(v.repo.commits) {
+			if idx := v.commitIndex(hash); idx >= 0 && idx < n && h.graph.At(idx).Hash == hash {
+				return idx
+			}
 		}
-	}
-	return -1
+		for i := range n {
+			if h.graph.At(i).Hash == hash {
+				return i
+			}
+		}
+		return -1
+	})
 }
 
 // expandTo expands the collapsed merges that hide hash.
 func (v *View) expandTo(hash string) {
 	h := &v.history
-	if h.graph == nil {
+	if h.graph == nil || hash == "" {
 		return
 	}
-	commits := graphCommits(v.repo.commits)
+	if core.Untracked(v.cx, h.graph.Len) == len(v.repo.commits) {
+		return
+	}
+	commits := v.repoGraphCommits()
 	for range len(commits) {
 		collapsed := map[string]bool{}
-		for _, c := range commits {
-			if len(c.Parents) > 1 && core.Untracked(v.cx, func() bool { return h.graph.Collapsed(c.Hash) }) {
-				collapsed[c.Hash] = true
+		core.Untracked(v.cx, func() int {
+			for _, c := range commits {
+				if len(c.Parents) > 1 && h.graph.Collapsed(c.Hash) {
+					collapsed[c.Hash] = true
+				}
 			}
-		}
+			return 0
+		})
 		merge := commitgraph.Fold(commits, collapsed)[hash]
 		if merge == "" {
 			return
@@ -184,7 +229,7 @@ func (v *View) findCommits() {
 		v.invalidate()
 		return
 	}
-	from := max(0, commitIndex(v.repo.commits, h.selected))
+	from := max(0, v.commitIndex(h.selected))
 	for k, i := range h.matches {
 		if i >= from {
 			h.match = k
@@ -227,19 +272,49 @@ func searchCommits(commits []Commit, query string) []int {
 	if query == "" {
 		return nil
 	}
+	ascii := isASCII(query)
+	hasNewline := strings.IndexByte(query, '\n') >= 0
 	matches := []int{}
-	for i, c := range commits {
-		if strings.HasPrefix(c.Hash, query) || strings.Contains(strings.ToLower(c.Subject), query) ||
-			strings.Contains(strings.ToLower(c.Body), query) || strings.Contains(strings.ToLower(c.Author), query) ||
-			strings.Contains(strings.ToLower(c.AuthorEmail), query) ||
-			slices.ContainsFunc(c.CoAuthors, func(p Person) bool {
-				return strings.Contains(strings.ToLower(p.Name), query) || strings.Contains(strings.ToLower(p.Email), query)
-			}) ||
-			strings.Contains(strings.ToLower(strings.Join(c.Refs, "\n")), query) {
+	for i := range commits {
+		c := &commits[i]
+		if strings.HasPrefix(c.Hash, query) ||
+			containsFoldPrepared(c.Subject, query, ascii) ||
+			containsFoldPrepared(c.Body, query, ascii) ||
+			containsFoldPrepared(c.Author, query, ascii) ||
+			containsFoldPrepared(c.AuthorEmail, query, ascii) ||
+			coAuthorsMatch(c.CoAuthors, query, ascii) ||
+			refsMatch(c.Refs, query, ascii, hasNewline) {
 			matches = append(matches, i)
 		}
 	}
 	return matches
+}
+
+func coAuthorsMatch(people []Person, query string, ascii bool) bool {
+	for _, p := range people {
+		if containsFoldPrepared(p.Name, query, ascii) || containsFoldPrepared(p.Email, query, ascii) {
+			return true
+		}
+	}
+	return false
+}
+
+func refsMatch(refs []string, query string, ascii, hasNewline bool) bool {
+	switch len(refs) {
+	case 0:
+		return false
+	case 1:
+		return containsFoldPrepared(refs[0], query, ascii)
+	}
+	if hasNewline {
+		return containsFoldPrepared(strings.Join(refs, "\n"), query, ascii)
+	}
+	for _, r := range refs {
+		if containsFoldPrepared(r, query, ascii) {
+			return true
+		}
+	}
+	return false
 }
 
 // revealCommit shows the history with the commit selected and scrolled into
@@ -251,7 +326,7 @@ func (v *View) revealCommit(hash string) {
 		v.section = sectionCommits
 		v.targetChanged()
 	}
-	if commitIndex(v.repo.commits, hash) < 0 {
+	if v.commitIndex(hash) < 0 {
 		h.reveal = hash
 		v.loadRepository()
 		return
@@ -367,10 +442,13 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 	h := &v.history
 	h.selection = ui.NewSelection(cx, true)
 	h.list = &core.Ref{}
-	h.graph = commitgraph.NewHistory(cx, func() []commitgraph.Commit {
+	commitsMemo := core.NewMemoFunc(cx, func() []commitgraph.Commit {
 		v.track()
-		return graphCommits(v.repo.commits)
-	}, h.selection)
+		return v.repoGraphCommits()
+	}, func(a, b []commitgraph.Commit) bool {
+		return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+	})
+	h.graph = commitgraph.NewHistory(cx, commitsMemo.Get, h.selection)
 	cx.Cleanup(func() { h.selection, h.graph, h.list = nil, nil, nil })
 	if h.selected != "" {
 		h.selection.Set(h.selected)
@@ -389,7 +467,7 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		}
 	})
 	cx.OnKeyWith("mod+c", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		i := commitIndex(v.repo.commits, h.selected)
+		i := v.commitIndex(h.selected)
 		if i < 0 {
 			return
 		}
@@ -405,7 +483,7 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		cx.SetClipboard(c.Hash)
 	})
 	cx.OnKeyWith("mod+shift+c", core.KeyOptions{When: core.KeyNotEditing}, func() {
-		i := commitIndex(v.repo.commits, h.selected)
+		i := v.commitIndex(h.selected)
 		if i < 0 {
 			return
 		}
@@ -928,7 +1006,7 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 		if !h.open {
 			return ""
 		}
-		if commitIndex(v.repo.commits, h.selected) < 0 {
+		if v.commitIndex(h.selected) < 0 {
 			return ""
 		}
 		var b strings.Builder
@@ -959,7 +1037,7 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 			case detailFiles:
 				node = v.filesView(cx, h.files, v.text("no_files"))
 			default:
-				i := commitIndex(v.repo.commits, h.selected)
+				i := v.commitIndex(h.selected)
 				node = v.commitMessage(cx, v.repo.commits[i], v.graphColumn(i))
 			}
 		})

@@ -652,7 +652,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 
 // headMessage is the checked out commit's message, which amending offers.
 func (v *View) headMessage() string {
-	i := commitIndex(v.repo.commits, v.repo.head)
+	i := v.commitIndex(v.repo.head)
 	if i < 0 {
 		return ""
 	}

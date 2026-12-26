@@ -7,7 +7,37 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
+
+const maxCompiledIssueRegexps = 256
+
+var issueRegexpCache = struct {
+	mu sync.RWMutex
+	m  map[string]*regexp.Regexp
+}{
+	m: make(map[string]*regexp.Regexp, 16),
+}
+
+func compileIssuePattern(pattern string) (*regexp.Regexp, error) {
+	issueRegexpCache.mu.RLock()
+	re, ok := issueRegexpCache.m[pattern]
+	issueRegexpCache.mu.RUnlock()
+	if ok {
+		return re, nil
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	issueRegexpCache.mu.Lock()
+	if len(issueRegexpCache.m) >= maxCompiledIssueRegexps {
+		clear(issueRegexpCache.m)
+	}
+	issueRegexpCache.m[pattern] = compiled
+	issueRegexpCache.mu.Unlock()
+	return compiled, nil
+}
 
 // IssueRule matches issue or ticket identifiers in commit messages and expands
 // them into clickable web URLs, matching Fork's Repository Settings rules.
@@ -34,7 +64,7 @@ func ValidateIssueRule(rule IssueRule) error {
 	if pattern == "" {
 		return errors.New("issue rule pattern is empty")
 	}
-	if _, err := regexp.Compile(pattern); err != nil {
+	if _, err := compileIssuePattern(pattern); err != nil {
 		return fmt.Errorf("invalid issue rule pattern: %w", err)
 	}
 	tmpl := strings.TrimSpace(rule.URLTemplate)
@@ -110,7 +140,7 @@ func FindLinks(text string, rules []IssueRule) []TextLink {
 		if strings.TrimSpace(rule.Pattern) == "" || strings.TrimSpace(rule.URLTemplate) == "" {
 			continue
 		}
-		re, err := regexp.Compile(rule.Pattern)
+		re, err := compileIssuePattern(rule.Pattern)
 		if err != nil {
 			continue
 		}

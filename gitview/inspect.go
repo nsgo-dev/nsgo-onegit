@@ -1,11 +1,9 @@
 package gitview
 
 import (
-	"bufio"
 	"bytes"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -151,6 +149,12 @@ type BlameLine struct {
 	Text                string
 }
 
+var (
+	blamePrefixAuthor     = []byte("author ")
+	blamePrefixAuthorMail = []byte("author-mail ")
+	blamePrefixAuthorTime = []byte("author-time ")
+)
+
 // Blame attributes each line of file, relative to the worktree at path, to
 // the commit that last changed it. An empty rev blames the worktree's
 // version; otherwise rev names the commit to blame.
@@ -164,45 +168,168 @@ func (g Git) Blame(path, rev, file string) ([]BlameLine, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lines []BlameLine
+	return parseBlame(out), nil
+}
+
+func parseBlame(out []byte) []BlameLine {
+	if len(out) == 0 {
+		return nil
+	}
+	type cachedCommit struct {
+		hash, short, author, email string
+	}
+	est := bytes.Count(out, []byte("\n\t"))
+	if len(out) > 0 && out[0] == '\t' {
+		est++
+	}
+	lines := make([]BlameLine, 0, est)
+	commits := make(map[string]*cachedCommit, min(est, 64))
 	var current BlameLine
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	scanner.Buffer(make([]byte, 64*1024), 4<<20)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "\t") {
-			current.Text = strings.TrimPrefix(line, "\t")
+	var curCache *cachedCommit
+	rem := out
+	for len(rem) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+		} else {
+			line, rem = rem, nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			continue
+		}
+		if line[0] == '\t' {
+			current.Text = string(line[1:])
 			lines = append(lines, current)
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) >= 4 && isHash(fields[0]) {
-			current = BlameLine{Hash: fields[0], Short: shortHash(fields[0])}
-			continue
-		}
 		switch {
-		case strings.HasPrefix(line, "author "):
-			current.Author = strings.TrimPrefix(line, "author ")
-		case strings.HasPrefix(line, "author-mail "):
-			current.AuthorEmail = strings.Trim(strings.TrimPrefix(line, "author-mail "), "<>")
-		case strings.HasPrefix(line, "author-time "):
-			if n, err := strconv.ParseInt(strings.TrimPrefix(line, "author-time "), 10, 64); err == nil {
+		case bytes.HasPrefix(line, blamePrefixAuthor):
+			val := line[len(blamePrefixAuthor):]
+			if curCache != nil && curCache.author != "" && stringEqualBytes(curCache.author, val) {
+				current.Author = curCache.author
+			} else {
+				s := string(val)
+				current.Author = s
+				if curCache != nil && curCache.author == "" {
+					curCache.author = s
+				}
+			}
+		case bytes.HasPrefix(line, blamePrefixAuthorMail):
+			val := bytes.Trim(line[len(blamePrefixAuthorMail):], "<>")
+			if curCache != nil && curCache.email != "" && stringEqualBytes(curCache.email, val) {
+				current.AuthorEmail = curCache.email
+			} else {
+				s := string(val)
+				current.AuthorEmail = s
+				if curCache != nil && curCache.email == "" {
+					curCache.email = s
+				}
+			}
+		case bytes.HasPrefix(line, blamePrefixAuthorTime):
+			if n, ok := parseInt64Bytes(line[len(blamePrefixAuthorTime):]); ok {
 				current.Date = time.Unix(n, 0)
+			}
+		default:
+			if hashBytes, ok := blameHeaderHash(line); ok {
+				c := commits[string(hashBytes)]
+				if c == nil {
+					h := string(hashBytes)
+					c = &cachedCommit{hash: h, short: shortHash(h)}
+					commits[h] = c
+				}
+				curCache = c
+				current = BlameLine{Hash: c.hash, Short: c.short}
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	return lines
+}
+
+func stringEqualBytes(s string, b []byte) bool {
+	return len(s) == len(b) && string(b) == s
+}
+
+func parseInt64Bytes(b []byte) (int64, bool) {
+	if len(b) == 0 {
+		return 0, false
 	}
-	return lines, nil
+	neg := false
+	if b[0] == '-' {
+		neg = true
+		b = b[1:]
+		if len(b) == 0 {
+			return 0, false
+		}
+	}
+	var n int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	if neg {
+		return -n, true
+	}
+	return n, true
+}
+
+// blameHeaderHash extracts the first whitespace-separated field when line has
+// at least 4 fields and the first field is a valid commit hash.
+func blameHeaderHash(line []byte) ([]byte, bool) {
+	i, n := 0, len(line)
+	for i < n && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < n && line[i] != ' ' && line[i] != '\t' {
+		i++
+	}
+	first := line[start:i]
+	if !isHashBytes(first) {
+		return nil, false
+	}
+	fields := 1
+	for i < n {
+		for i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i == n {
+			break
+		}
+		fields++
+		if fields >= 4 {
+			return first, true
+		}
+		for i < n && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+	}
+	return nil, false
+}
+
+func isHashBytes(b []byte) bool {
+	if len(b) < 7 || len(b) > 64 {
+		return false
+	}
+	for _, c := range b {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func isHash(s string) bool {
 	if len(s) < 7 || len(s) > 64 {
 		return false
 	}
-	for _, r := range s {
-		if !strings.ContainsRune("0123456789abcdef", r) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}

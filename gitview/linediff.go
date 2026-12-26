@@ -3,6 +3,7 @@ package gitview
 import (
 	"bytes"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ignoreWhitespaceBefore aligns lines of before that match after when
@@ -14,11 +15,12 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	}
 	rawA, rawB := bytes.Split(before, []byte("\n")), bytes.Split(after, []byte("\n"))
 	normA, normB := make([][]byte, len(rawA)), make([][]byte, len(rawB))
+	normBuf := make([]byte, 0, len(before)+len(after))
 	for i, l := range rawA {
-		normA[i] = stripWhitespace(l)
+		normA[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
 	for i, l := range rawB {
-		normB[i] = stripWhitespace(l)
+		normB[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
 	out := make([][]byte, len(rawA))
 	copy(out, rawA)
@@ -39,8 +41,49 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	return bytes.Join(out, []byte("\n"))
 }
 
+// appendStrippedWhitespace appends line with all Unicode whitespace removed
+// into dst and returns the stripped slice along with the updated buffer.
+func appendStrippedWhitespace(dst, line []byte) ([]byte, []byte) {
+	start := len(dst)
+	for i := 0; i < len(line); i++ {
+		b := line[i]
+		if b >= utf8.RuneSelf {
+			stripped := stripWhitespaceUnicode(line)
+			dst = append(dst[:start], stripped...)
+			return dst[start:], dst
+		}
+		if b != ' ' && b != '\t' && b != '\r' && b != '\n' && b != '\v' && b != '\f' {
+			dst = append(dst, b)
+		}
+	}
+	return dst[start:], dst
+}
+
 // stripWhitespace removes all Unicode whitespace characters from line.
 func stripWhitespace(line []byte) []byte {
+	for i, b := range line {
+		if b >= utf8.RuneSelf {
+			return stripWhitespaceUnicode(line)
+		}
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f' {
+			out := make([]byte, i, len(line)-1)
+			copy(out, line[:i])
+			for j := i + 1; j < len(line); j++ {
+				c := line[j]
+				if c >= utf8.RuneSelf {
+					return stripWhitespaceUnicode(line)
+				}
+				if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\v' && c != '\f' {
+					out = append(out, c)
+				}
+			}
+			return out
+		}
+	}
+	return line
+}
+
+func stripWhitespaceUnicode(line []byte) []byte {
 	return bytes.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return -1
@@ -114,17 +157,39 @@ const maxEditLines = 20000
 // lineHunks lists the runs of lines a shortest edit from a to b changes, by
 // Myers' algorithm.
 func lineHunks(a, b [][]byte) []lineHunk {
+	origN, origM := len(a), len(b)
+	prefix := 0
+	for prefix < origN && prefix < origM && bytes.Equal(a[prefix], b[prefix]) {
+		prefix++
+	}
+	a, b = a[prefix:], b[prefix:]
 	n, m := len(a), len(b)
-	offset := n + m + 1
+	suffix := 0
+	for suffix < n && suffix < m && bytes.Equal(a[n-1-suffix], b[m-1-suffix]) {
+		suffix++
+	}
+	a, b = a[:n-suffix], b[:m-suffix]
+	n, m = len(a), len(b)
+	if n == 0 && m == 0 {
+		return nil
+	}
+	if n == 0 || m == 0 {
+		return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
+	}
+	maxD := min(n+m, maxEditLines)
+	offset := maxD + 1
 	v := make([]int, 2*offset+1)
-	var trace [][]int
+	// Store only the active slice v[offset-d : offset+d+1] (length 2*d+1) for
+	// each step d in a single flat buffer, starting at index d*d.
+	initD := min(maxD+1, 64)
+	trace := make([]int, 0, initD*initD)
 	d := 0
 search:
 	for ; d <= n+m; d++ {
 		if d > maxEditLines {
-			return []lineHunk{{0, n, 0, m}}
+			return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
 		}
-		trace = append(trace, append([]int(nil), v...))
+		trace = append(trace, v[offset-d:offset+d+1]...)
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if k == -d || k != d && v[offset+k-1] < v[offset+k+1] {
@@ -146,15 +211,15 @@ search:
 	deleted, added := make([]bool, n), make([]bool, m)
 	x, y := n, m
 	for ; d > 0; d-- {
-		prev := trace[d]
+		prev := trace[d*d : (d+1)*(d+1)]
 		k := x - y
 		var pk int
-		if k == -d || k != d && prev[offset+k-1] < prev[offset+k+1] {
+		if k == -d || k != d && prev[d+k-1] < prev[d+k+1] {
 			pk = k + 1
 		} else {
 			pk = k - 1
 		}
-		px := prev[offset+pk]
+		px := prev[d+pk]
 		py := px - pk
 		for x > px && y > py {
 			x, y = x-1, y-1
@@ -173,14 +238,14 @@ search:
 			i, j = i+1, j+1
 			continue
 		}
-		h := lineHunk{OldStart: i, NewStart: j}
+		h := lineHunk{OldStart: prefix + i, NewStart: prefix + j}
 		for i < n && deleted[i] {
 			i++
 		}
 		for j < m && added[j] {
 			j++
 		}
-		h.OldEnd, h.NewEnd = i, j
+		h.OldEnd, h.NewEnd = prefix+i, prefix+j
 		hunks = append(hunks, h)
 	}
 	return hunks

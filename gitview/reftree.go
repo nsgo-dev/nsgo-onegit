@@ -3,6 +3,7 @@ package gitview
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,14 +12,51 @@ import (
 // folders of their names.
 type refTrees struct {
 	branches, remotes, tags []*refNode
+	// leavesKey caches the serialized leaf signature used by View.refsKey.
+	leavesKey string
 }
 
 func newRefTrees(refs Refs, branchSortDate, remoteBranchSortDate, tagSortDate bool) refTrees {
-	return refTrees{
+	trees := refTrees{
 		branches: newRefTree(refs.Branches, branchSortDate),
 		remotes:  newRefTree(refs.Remotes, remoteBranchSortDate),
 		tags:     newRefTree(refs.Tags, tagSortDate),
 	}
+	trees.leavesKey = buildRefTreesLeavesKey(trees.branches, trees.remotes, trees.tags)
+	return trees
+}
+
+func buildRefTreesLeavesKey(branches, remotes, tags []*refNode) string {
+	var b strings.Builder
+	var numBuf [24]byte
+	var walk func(nodes []*refNode)
+	walk = func(nodes []*refNode) {
+		for _, n := range nodes {
+			if n.children != nil {
+				walk(n.children)
+				continue
+			}
+			b.WriteString(n.path)
+			b.WriteByte(' ')
+			b.WriteString(n.hash)
+			b.WriteByte(' ')
+			b.WriteString(n.upstream.Remote)
+			b.WriteByte('\x01')
+			b.WriteString(n.upstream.Branch)
+			b.WriteByte(' ')
+			b.Write(strconv.AppendInt(numBuf[:0], int64(n.ahead), 10))
+			b.WriteByte(',')
+			b.Write(strconv.AppendInt(numBuf[:0], int64(n.behind), 10))
+			b.WriteByte('\n')
+		}
+	}
+	walk(branches)
+	b.WriteByte(0)
+	walk(remotes)
+	b.WriteByte(0)
+	walk(tags)
+	b.WriteByte(0)
+	return b.String()
 }
 
 // refNode is a ref, or a folder of refs when children is not nil. path is
@@ -36,10 +74,25 @@ type refNode struct {
 // each level listing folders before refs. A remote's name becomes the folder
 // of its branches.
 func newRefTree(refs []Ref, sortByDate bool) []*refNode {
-	root := &refNode{children: []*refNode{}}
-	folders := map[string]*refNode{"": root}
-	for _, ref := range refs {
+	if len(refs) == 0 {
+		return []*refNode{}
+	}
+	root := &refNode{children: make([]*refNode, 0, min(len(refs), 16))}
+	folders := make(map[string]*refNode, max(8, len(refs)/4))
+	folders[""] = root
+	leafSlab := make([]refNode, len(refs))
+	var folderSlab []refNode
+	allocFolder := func() *refNode {
+		if len(folderSlab) == 0 {
+			folderSlab = make([]refNode, 32)
+		}
+		n := &folderSlab[0]
+		folderSlab = folderSlab[1:]
+		return n
+	}
+	for idx, ref := range refs {
 		parent := root
+		lastSlash := -1
 		for i := range len(ref.Name) {
 			if ref.Name[i] != '/' {
 				continue
@@ -47,7 +100,10 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 			path := ref.Name[:i]
 			folder := folders[path]
 			if folder == nil {
-				folder = &refNode{name: path[strings.LastIndex(path, "/")+1:], path: path, children: []*refNode{}}
+				folder = allocFolder()
+				folder.name = ref.Name[lastSlash+1 : i]
+				folder.path = path
+				folder.children = make([]*refNode, 0, 4)
 				folders[path] = folder
 				parent.children = append(parent.children, folder)
 			}
@@ -55,14 +111,22 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 				folder.date = ref.Date
 			}
 			parent = folder
+			lastSlash = i
 		}
-		parent.children = append(parent.children, &refNode{
-			name: ref.Name[strings.LastIndex(ref.Name, "/")+1:], path: ref.Name, hash: ref.Hash,
-			upstream: ref.Upstream, ahead: ref.Ahead, behind: ref.Behind, date: ref.Date,
-		})
+		leaf := &leafSlab[idx]
+		leaf.name = ref.Name[lastSlash+1:]
+		leaf.path = ref.Name
+		leaf.hash = ref.Hash
+		leaf.upstream = ref.Upstream
+		leaf.ahead = ref.Ahead
+		leaf.behind = ref.Behind
+		leaf.date = ref.Date
+		parent.children = append(parent.children, leaf)
 	}
 	for _, folder := range folders {
-		sortRefChildren(folder.children, sortByDate)
+		if len(folder.children) > 1 {
+			sortRefChildren(folder.children, sortByDate)
+		}
 	}
 	return root.children
 }
@@ -128,19 +192,82 @@ func filterRefs(nodes []*refNode, query string) []*refNode {
 	if query == "" {
 		return nodes
 	}
+	return filterRefsLower(nodes, query, isASCII(query))
+}
+
+func filterRefsLower(nodes []*refNode, lowerQuery string, asciiQuery bool) []*refNode {
 	var kept []*refNode
 	for _, n := range nodes {
 		if n.children == nil {
-			if strings.Contains(strings.ToLower(n.path), query) {
+			if containsFoldPrepared(n.path, lowerQuery, asciiQuery) {
 				kept = append(kept, n)
 			}
 			continue
 		}
-		if children := filterRefs(n.children, query); len(children) > 0 {
+		if children := filterRefsLower(n.children, lowerQuery, asciiQuery); len(children) > 0 {
 			folder := *n
 			folder.children = children
 			kept = append(kept, &folder)
 		}
 	}
 	return kept
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// containsFoldPrepared reports whether strings.ToLower(s) contains lowerQuery
+// (already lowercased), avoiding allocations for ASCII strings.
+func containsFoldPrepared(s, lowerQuery string, asciiQuery bool) bool {
+	n := len(lowerQuery)
+	if n == 0 {
+		return true
+	}
+	if !asciiQuery {
+		return strings.Contains(strings.ToLower(s), lowerQuery)
+	}
+	if len(s) < n {
+		if !isASCII(s) {
+			return strings.Contains(strings.ToLower(s), lowerQuery)
+		}
+		return false
+	}
+	q0 := lowerQuery[0]
+	q0Upper := q0
+	if q0 >= 'a' && q0 <= 'z' {
+		q0Upper = q0 - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerQuery)
+		}
+		if i <= limit && (c == q0 || c == q0Upper) {
+			match := true
+			for j := 1; j < n; j++ {
+				sc := s[i+j]
+				if sc >= 0x80 {
+					return strings.Contains(strings.ToLower(s), lowerQuery)
+				}
+				if sc >= 'A' && sc <= 'Z' {
+					sc += 'a' - 'A'
+				}
+				if sc != lowerQuery[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+	}
+	return false
 }

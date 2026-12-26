@@ -99,7 +99,7 @@ func refLeaves(nodes []*refNode) []*refNode {
 
 // hasRef reports whether a ref tree has a ref named name.
 func hasRef(nodes []*refNode, name string) bool {
-	return slices.ContainsFunc(refLeaves(nodes), func(n *refNode) bool { return n.path == name })
+	return findRefNode(nodes, name) != nil
 }
 
 // checkedOut reports whether a worktree has the local branch checked out.
@@ -470,7 +470,7 @@ func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 				squashBase := ""
 				if canSquash {
 					parent := commit.Parents[0]
-					if pi := commitIndex(v.repo.commits, parent); pi >= 0 {
+					if pi := v.commitIndex(parent); pi >= 0 {
 						switch len(v.repo.commits[pi].Parents) {
 						case 0:
 							squashBase = rebaseRoot

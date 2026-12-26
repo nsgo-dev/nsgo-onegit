@@ -256,11 +256,17 @@ func avatarHash(email string) string {
 // there is none. The first request starts reading it in the background;
 // the result is applied on the engine, showing the view again.
 func (v *View) avatar(email string) []byte {
-	ac := v.avatars
-	if ac == nil || strings.TrimSpace(email) == "" {
+	if v.avatars == nil || strings.TrimSpace(email) == "" {
 		return nil
 	}
-	key := avatarHash(email)
+	return v.avatarByKey(email, avatarHash(email))
+}
+
+func (v *View) avatarByKey(email, key string) []byte {
+	ac := v.avatars
+	if ac == nil || key == "" {
+		return nil
+	}
 	img, start := ac.lookupOrStart(key)
 	if !start {
 		return img
@@ -479,12 +485,25 @@ func avatarSourceURI(email string, data []byte) string {
 // avatarView is a commit author's avatar, size wide, or their initials
 // until it is read or when there is none.
 func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) core.Node {
-	picture := core.NewMemoFunc(cx, func() []byte { v.track(); return v.avatar(email) }, func(a, b []byte) bool { return bytes.Equal(a, b) })
+	var key string
+	if strings.TrimSpace(email) != "" {
+		key = avatarHash(email)
+	}
+	picture := core.NewMemoFunc(cx, func() []byte {
+		v.track()
+		if key == "" {
+			return nil
+		}
+		return v.avatarByKey(email, key)
+	}, func(a, b []byte) bool {
+		return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0] || bytes.Equal(a, b))
+	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		data := picture.Get()
 		a := ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: core.NoShrink}}
 		if data != nil {
-			a.Image = core.ImageSource{URI: avatarSourceURI(email, data), Data: data}
+			sum := sha256.Sum256(data)
+			a.Image = core.ImageSource{URI: "avatar:" + key + ":" + hex.EncodeToString(sum[:8]), Data: data}
 		}
 		return a
 	})

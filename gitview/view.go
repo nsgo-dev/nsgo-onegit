@@ -12,7 +12,6 @@ package gitview
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/commitgraph"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -393,8 +393,11 @@ type repositoryState struct {
 	// signature describes what the commits were read for, so a reread that
 	// finds it unchanged keeps the history.
 	signature string
-	// commits holds the history.
-	commits []Commit
+	// commits holds the history, graphCommits its commitgraph projection,
+	// and commitByHash maps commit hashes to their index in commits.
+	commits      []Commit
+	graphCommits []commitgraph.Commit
+	commitByHash map[string]int
 	// head is the commit the worktree has checked out, headAncestors holds
 	// HEAD and its ancestors, headDescendants holds strict descendants of
 	// HEAD, and root is the repository main worktree path, shared by all of
@@ -869,6 +872,8 @@ func (v *View) loadRepository() {
 			trees.remotes = addRefFolderSorted(trees.remotes, remote, remoteBranchSortDate)
 		}
 		var commits []Commit
+		var gCommits []commitgraph.Commit
+		var commitByHash map[string]int
 		var head string
 		var headAncestors, headDescendants map[string]bool
 		reread := err == nil && signature != known
@@ -889,6 +894,10 @@ func (v *View) loadRepository() {
 					}
 				}
 			}
+			if err == nil {
+				gCommits = graphCommits(commits)
+				commitByHash = buildCommitIndex(commits)
+			}
 			if err == nil && head != "" {
 				if reflog || len(filterSpecs) > 0 {
 					if revAncestors, revErr := git.HeadAncestors(path); revErr == nil {
@@ -896,9 +905,9 @@ func (v *View) loadRepository() {
 					}
 				}
 				if headAncestors == nil {
-					headAncestors = computeHeadAncestors(commits, head)
+					headAncestors = computeHeadAncestorsWithIndex(commits, commitByHash, head)
 				}
-				headDescendants = computeHeadDescendants(commits, head)
+				headDescendants = computeHeadDescendantsWithIndex(commits, commitByHash, head)
 			}
 		}
 		v.dispatch(func() {
@@ -932,7 +941,7 @@ func (v *View) loadRepository() {
 			v.repo.usesLFS = usesLFS
 			v.keepStash()
 			if reread {
-				v.repo.signature, v.repo.commits, v.repo.head = signature, commits, head
+				v.repo.signature, v.repo.commits, v.repo.graphCommits, v.repo.commitByHash, v.repo.head = signature, commits, gCommits, commitByHash, head
 				v.repo.headAncestors, v.repo.headDescendants = headAncestors, headDescendants
 				v.applyHistory()
 			}
@@ -955,31 +964,57 @@ func samePath(goos, a, b string) bool {
 	return ca == cb
 }
 
+func buildCommitIndex(commits []Commit) map[string]int {
+	if len(commits) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(commits))
+	for i := range commits {
+		index[commits[i].Hash] = i
+	}
+	return index
+}
+
 // computeHeadAncestors returns HEAD and every commit reachable from HEAD by
 // walking parent edges in commits.
 func computeHeadAncestors(commits []Commit, head string) map[string]bool {
 	if head == "" {
 		return nil
 	}
-	byHash := make(map[string]Commit, len(commits))
-	for _, c := range commits {
-		byHash[c.Hash] = c
+	return computeHeadAncestorsWithIndex(commits, buildCommitIndex(commits), head)
+}
+
+func computeHeadAncestorsWithIndex(commits []Commit, index map[string]int, head string) map[string]bool {
+	if head == "" {
+		return nil
 	}
-	ancestors := map[string]bool{head: true}
-	queue := []string{head}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		c, ok := byHash[cur]
-		if !ok {
-			continue
-		}
-		for _, p := range c.Parents {
-			if !ancestors[p] {
-				ancestors[p] = true
-				queue = append(queue, p)
+	headIdx, ok := index[head]
+	if !ok {
+		return map[string]bool{head: true}
+	}
+	visited := make([]bool, len(commits))
+	visited[headIdx] = true
+	queue := make([]int, 1, min(len(commits), 256))
+	queue[0] = headIdx
+	var external []string
+	for qi := 0; qi < len(queue); qi++ {
+		for _, p := range commits[queue[qi]].Parents {
+			if pi, ok := index[p]; ok {
+				if !visited[pi] {
+					visited[pi] = true
+					queue = append(queue, pi)
+				}
+			} else {
+				external = append(external, p)
 			}
 		}
+	}
+	ancestors := make(map[string]bool, len(queue)+len(external))
+	for _, idx := range queue {
+		ancestors[commits[idx].Hash] = true
+	}
+	for _, p := range external {
+		ancestors[p] = true
 	}
 	return ancestors
 }
@@ -990,26 +1025,61 @@ func computeHeadDescendants(commits []Commit, head string) map[string]bool {
 	if head == "" {
 		return nil
 	}
-	children := make(map[string][]string, len(commits))
-	for _, c := range commits {
-		for _, p := range c.Parents {
-			children[p] = append(children[p], c.Hash)
+	return computeHeadDescendantsWithIndex(commits, buildCommitIndex(commits), head)
+}
+
+func computeHeadDescendantsWithIndex(commits []Commit, index map[string]int, head string) map[string]bool {
+	if head == "" {
+		return nil
+	}
+	headIdx, headInCommits := index[head]
+	type childEdge struct{ child, next int }
+	firstChild := make([]int, len(commits))
+	edges := make([]childEdge, 1, len(commits)+1)
+	var directHeadChildren []int
+	for i := range commits {
+		for _, p := range commits[i].Parents {
+			if pi, ok := index[p]; ok {
+				edges = append(edges, childEdge{child: i, next: firstChild[pi]})
+				firstChild[pi] = len(edges) - 1
+			} else if !headInCommits && p == head {
+				directHeadChildren = append(directHeadChildren, i)
+			}
 		}
 	}
-	descendants := map[string]bool{}
-	queue := append([]string(nil), children[head]...)
-	for _, ch := range queue {
-		descendants[ch] = true
-	}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, ch := range children[cur] {
-			if !descendants[ch] {
-				descendants[ch] = true
+	visited := make([]bool, len(commits))
+	var queue []int
+	if headInCommits {
+		for e := firstChild[headIdx]; e != 0; e = edges[e].next {
+			ch := edges[e].child
+			if !visited[ch] {
+				visited[ch] = true
 				queue = append(queue, ch)
 			}
 		}
+	} else {
+		for _, ch := range directHeadChildren {
+			if !visited[ch] {
+				visited[ch] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	if len(queue) == 0 {
+		return map[string]bool{}
+	}
+	for qi := 0; qi < len(queue); qi++ {
+		for e := firstChild[queue[qi]]; e != 0; e = edges[e].next {
+			ch := edges[e].child
+			if !visited[ch] {
+				visited[ch] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	descendants := make(map[string]bool, len(queue))
+	for _, idx := range queue {
+		descendants[commits[idx].Hash] = true
 	}
 	return descendants
 }
@@ -1255,36 +1325,95 @@ func (v *View) dialogs(cx *core.Scope) core.Node {
 	}
 }
 
+func writeBoolBit(b *strings.Builder, v bool) {
+	if v {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+}
+
 // refsKey says what the refs pane's rows show, so it is built again only
 // when they change; selection and bold rows follow on their own.
 func (v *View) refsKey() string {
 	v.track()
 	var b strings.Builder
-	fmt.Fprint(&b, v.opts.Language, v.path, "\x00", v.state.ShowReflog, len(v.repo.commits), v.compare.from != "", "\x00", v.refFilter, "\x00")
-	fmt.Fprint(&b, v.state.BranchSortDate, v.state.RemoteBranchSortDate, v.state.TagSortDate, v.tagsHidden(), v.stashesHidden(), v.refFilters(), v.repo.usesLFS, v.repo.gitFlowInit, "\x00")
+	var numBuf [24]byte
+	b.Grow(128 + len(v.repo.refTrees.leavesKey))
+	b.WriteString(v.opts.Language)
+	b.WriteByte(0)
+	b.WriteString(v.path)
+	b.WriteByte(0)
+	writeBoolBit(&b, v.state.ShowReflog)
+	b.Write(strconv.AppendInt(numBuf[:0], int64(len(v.repo.commits)), 10))
+	writeBoolBit(&b, v.compare.from != "")
+	b.WriteByte(0)
+	b.WriteString(v.refFilter)
+	b.WriteByte(0)
+	writeBoolBit(&b, v.state.BranchSortDate)
+	writeBoolBit(&b, v.state.RemoteBranchSortDate)
+	writeBoolBit(&b, v.state.TagSortDate)
+	writeBoolBit(&b, v.tagsHidden())
+	writeBoolBit(&b, v.stashesHidden())
+	writeBoolBit(&b, v.repo.usesLFS)
+	writeBoolBit(&b, v.repo.gitFlowInit)
+	for _, rf := range v.refFilters() {
+		b.WriteByte('\x01')
+		b.WriteString(rf)
+	}
+	b.WriteByte(0)
 	if !v.opts.HideCurrentChanges {
 		added, deleted := lineTotals(v.current.changes.Files)
-		fmt.Fprint(&b, added, ",", deleted, "\x00")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(added), 10))
+		b.WriteByte(',')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(deleted), 10))
+		b.WriteByte(0)
 	}
-	for _, list := range [][]*refNode{v.repo.refTrees.branches, v.repo.refTrees.remotes, v.repo.refTrees.tags} {
-		for _, n := range refLeaves(list) {
-			fmt.Fprint(&b, n.path, " ", n.hash, " ", n.upstream, n.ahead, ",", n.behind, "\n")
-		}
-		b.WriteString("\x00")
-	}
+	b.WriteString(v.repo.refTrees.leavesKey)
 	for _, s := range v.repo.stashes {
-		b.WriteString(s.Hash + s.Message + "\n")
+		b.WriteString(s.Hash)
+		b.WriteString(s.Message)
+		b.WriteByte('\n')
 	}
 	for _, c := range v.repo.checkouts {
-		fmt.Fprint(&b, c.Path, c.Branch, c.Head, c.Locked, "\n")
+		b.WriteString(c.Path)
+		b.WriteByte('\x01')
+		b.WriteString(c.Branch)
+		b.WriteByte('\x01')
+		b.WriteString(c.Head)
+		writeBoolBit(&b, c.Locked)
+		b.WriteByte('\n')
 	}
 	for _, s := range v.repo.submodules {
-		fmt.Fprint(&b, s.Path, " ", s.Commit, " ", s.State, " ", s.URL, "\n")
+		b.WriteString(s.Path)
+		b.WriteByte(' ')
+		b.WriteString(s.Commit)
+		b.WriteByte(' ')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(s.State), 10))
+		b.WriteByte(' ')
+		b.WriteString(s.URL)
+		b.WriteByte('\n')
 	}
-	for name := range v.repo.github {
-		b.WriteString(name + "\n")
+	if len(v.repo.github) == 1 {
+		for name := range v.repo.github {
+			b.WriteString(name)
+			b.WriteByte('\n')
+		}
+	} else if len(v.repo.github) > 1 {
+		names := make([]string, 0, len(v.repo.github))
+		for name := range v.repo.github {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			b.WriteString(name)
+			b.WriteByte('\n')
+		}
 	}
-	fmt.Fprint(&b, v.state.Pinned[v.pinnedRoot()])
+	for _, p := range v.state.Pinned[v.pinnedRoot()] {
+		b.WriteByte('\x01')
+		b.WriteString(p)
+	}
 	return b.String()
 }
 

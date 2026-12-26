@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
@@ -151,112 +152,344 @@ func isEmptyRepoError(stderr string) bool {
 		strings.Contains(lower, "bad default revision")
 }
 
+type authorAccum struct {
+	name       string
+	email      string
+	lowerName  string
+	lowerEmail string
+	commits    int
+}
+
+type logAggregator struct {
+	stats   RepoStats
+	authors map[string]*authorAccum
+	months  map[uint32]int
+	keyBuf  []byte
+}
+
+func newLogAggregator() logAggregator {
+	return logAggregator{
+		authors: make(map[string]*authorAccum, 16),
+		months:  make(map[uint32]int, 16),
+		keyBuf:  make([]byte, 0, 64),
+	}
+}
+
+var statsFixedZones [2880]atomic.Pointer[time.Location]
+
+func statsFixedZone(offsetMin int) *time.Location {
+	idx := offsetMin + 1440
+	if idx < 0 || idx >= len(statsFixedZones) {
+		return time.FixedZone("", offsetMin*60)
+	}
+	if loc := statsFixedZones[idx].Load(); loc != nil {
+		return loc
+	}
+	loc := time.FixedZone("", offsetMin*60)
+	statsFixedZones[idx].Store(loc)
+	return loc
+}
+
+func parse2Bytes(a, b byte) (int, bool) {
+	if a < '0' || a > '9' || b < '0' || b > '9' {
+		return 0, false
+	}
+	return int(a-'0')*10 + int(b-'0'), true
+}
+
+func daysInMonth(year, month int) int {
+	switch month {
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+			return 29
+		}
+		return 28
+	default:
+		return 31
+	}
+}
+
+func parseRFC3339Bytes(b []byte) (time.Time, int, time.Month, error) {
+	n := len(b)
+	if (n != 20 && n != 25) || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
+		ts, err := time.Parse(time.RFC3339, string(b))
+		return ts, ts.Year(), ts.Month(), err
+	}
+	y1, ok1 := parse2Bytes(b[0], b[1])
+	y2, ok2 := parse2Bytes(b[2], b[3])
+	mon, ok3 := parse2Bytes(b[5], b[6])
+	day, ok4 := parse2Bytes(b[8], b[9])
+	hour, ok5 := parse2Bytes(b[11], b[12])
+	min, ok6 := parse2Bytes(b[14], b[15])
+	sec, ok7 := parse2Bytes(b[17], b[18])
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
+		ts, err := time.Parse(time.RFC3339, string(b))
+		return ts, ts.Year(), ts.Month(), err
+	}
+	year := y1*100 + y2
+	if mon < 1 || mon > 12 || day < 1 || day > daysInMonth(year, mon) || hour > 23 || min > 59 || sec > 59 {
+		ts, err := time.Parse(time.RFC3339, string(b))
+		return ts, ts.Year(), ts.Month(), err
+	}
+	var loc *time.Location
+	if n == 20 {
+		if b[19] != 'Z' {
+			ts, err := time.Parse(time.RFC3339, string(b))
+			return ts, ts.Year(), ts.Month(), err
+		}
+		loc = time.UTC
+	} else {
+		sign := 1
+		switch b[19] {
+		case '+':
+		case '-':
+			sign = -1
+		default:
+			ts, err := time.Parse(time.RFC3339, string(b))
+			return ts, ts.Year(), ts.Month(), err
+		}
+		if b[22] != ':' {
+			ts, err := time.Parse(time.RFC3339, string(b))
+			return ts, ts.Year(), ts.Month(), err
+		}
+		tzH, okH := parse2Bytes(b[20], b[21])
+		tzM, okM := parse2Bytes(b[23], b[24])
+		if !okH || !okM || tzH > 23 || tzM > 59 {
+			ts, err := time.Parse(time.RFC3339, string(b))
+			return ts, ts.Year(), ts.Month(), err
+		}
+		loc = statsFixedZone(sign * (tzH*60 + tzM))
+	}
+	ts := time.Date(year, time.Month(mon), day, hour, min, sec, 0, loc)
+	return ts, year, time.Month(mon), nil
+}
+
+func trimSpaceBytes(b []byte) []byte {
+	start := 0
+	for start < len(b) && (b[start] == ' ' || b[start] == '\t' || b[start] == '\n' || b[start] == '\r') {
+		start++
+	}
+	end := len(b)
+	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\n' || b[end-1] == '\r') {
+		end--
+	}
+	b = b[start:end]
+	if len(b) > 0 && (b[0] >= 0x80 || b[len(b)-1] >= 0x80) {
+		return bytes.TrimSpace(b)
+	}
+	return b
+}
+
+func (a *logAggregator) addRecord(rec []byte) error {
+	for len(rec) > 0 && rec[len(rec)-1] == recordSep {
+		rec = rec[:len(rec)-1]
+	}
+	for len(rec) > 0 && (rec[0] == '\r' || rec[0] == '\n') {
+		rec = rec[1:]
+	}
+	if len(rec) == 0 {
+		return nil
+	}
+	sep1 := bytes.IndexByte(rec, '\x1f')
+	if sep1 < 0 {
+		return fmt.Errorf("malformed git log record: %q", string(rec))
+	}
+	rest := rec[sep1+1:]
+	sep2 := bytes.IndexByte(rest, '\x1f')
+	if sep2 < 0 {
+		return fmt.Errorf("malformed git log record: %q", string(rec))
+	}
+	nameBytes := trimSpaceBytes(rec[:sep1])
+	emailBytes := trimSpaceBytes(rest[:sep2])
+	timeBytes := rest[sep2+1:]
+	if sep3 := bytes.IndexByte(timeBytes, '\x1f'); sep3 >= 0 {
+		timeBytes = timeBytes[:sep3]
+	}
+	timeBytes = trimSpaceBytes(timeBytes)
+
+	ts, year, month, parseErr := parseRFC3339Bytes(timeBytes)
+	if parseErr != nil {
+		return fmt.Errorf("parse commit timestamp %q: %w", string(timeBytes), parseErr)
+	}
+
+	a.stats.TotalCommits++
+	if a.stats.FirstCommit.IsZero() || ts.Before(a.stats.FirstCommit) {
+		a.stats.FirstCommit = ts
+	}
+	if a.stats.LastCommit.IsZero() || ts.After(a.stats.LastCommit) {
+		a.stats.LastCommit = ts
+	}
+
+	a.stats.ByWeekday[ts.Weekday()]++
+	a.stats.ByHour[ts.Hour()]++
+	a.months[uint32(year)*12+uint32(month-1)]++
+
+	keySrc := emailBytes
+	if len(keySrc) == 0 {
+		keySrc = nameBytes
+	}
+	a.keyBuf = a.keyBuf[:0]
+	ascii := true
+	for _, c := range keySrc {
+		if c >= 0x80 {
+			ascii = false
+			break
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		a.keyBuf = append(a.keyBuf, c)
+	}
+	var acc *authorAccum
+	var ok bool
+	if ascii {
+		acc, ok = a.authors[string(a.keyBuf)]
+		if !ok {
+			name := string(nameBytes)
+			email := string(emailBytes)
+			acc = &authorAccum{
+				name:       name,
+				email:      email,
+				lowerName:  strings.ToLower(name),
+				lowerEmail: strings.ToLower(email),
+			}
+			a.authors[string(a.keyBuf)] = acc
+		}
+	} else {
+		key := strings.ToLower(string(keySrc))
+		acc, ok = a.authors[key]
+		if !ok {
+			name := string(nameBytes)
+			email := string(emailBytes)
+			acc = &authorAccum{
+				name:       name,
+				email:      email,
+				lowerName:  strings.ToLower(name),
+				lowerEmail: strings.ToLower(email),
+			}
+			a.authors[key] = acc
+		}
+	}
+	if ok && acc.name == "" && len(nameBytes) > 0 {
+		acc.name = string(nameBytes)
+		acc.lowerName = strings.ToLower(acc.name)
+	}
+	acc.commits++
+	return nil
+}
+
+func (a *logAggregator) finish() RepoStats {
+	if a.stats.TotalCommits == 0 {
+		return a.stats
+	}
+	a.stats.TotalAuthors = len(a.authors)
+	accs := make([]*authorAccum, 0, len(a.authors))
+	for _, acc := range a.authors {
+		accs = append(accs, acc)
+	}
+	slices.SortFunc(accs, func(x, y *authorAccum) int {
+		if x.commits != y.commits {
+			if x.commits > y.commits {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(x.lowerName, y.lowerName); c != 0 {
+			return c
+		}
+		return strings.Compare(x.lowerEmail, y.lowerEmail)
+	})
+	a.stats.Authors = make([]AuthorStat, len(accs))
+	total := float64(a.stats.TotalCommits)
+	for i, acc := range accs {
+		a.stats.Authors[i] = AuthorStat{
+			Name:       acc.name,
+			Email:      acc.email,
+			Commits:    acc.commits,
+			Percentage: float64(acc.commits) * 100 / total,
+		}
+	}
+
+	type monthEntry struct {
+		key   uint32
+		count int
+	}
+	entries := make([]monthEntry, 0, len(a.months))
+	for k, c := range a.months {
+		entries = append(entries, monthEntry{key: k, count: c})
+	}
+	slices.SortFunc(entries, func(x, y monthEntry) int {
+		if x.key < y.key {
+			return -1
+		}
+		if x.key > y.key {
+			return 1
+		}
+		return 0
+	})
+	a.stats.ByMonth = make([]MonthStat, len(entries))
+	for i, e := range entries {
+		year := int(e.key / 12)
+		month := int(e.key%12) + 1
+		a.stats.ByMonth[i] = MonthStat{
+			Month:   fmt.Sprintf("%04d-%02d", year, month),
+			Commits: e.count,
+		}
+	}
+	return a.stats
+}
+
 // ParseLog parses git log output formatted with "%aN%x1f%aE%x1f%aI%x1e" into
 // aggregated RepoStats.
 func ParseLog(data []byte) (RepoStats, error) {
-	return ParseLogReader(bytes.NewReader(data))
+	if len(data) == 0 {
+		return RepoStats{}, nil
+	}
+	agg := newLogAggregator()
+	rem := data
+	for len(rem) > 0 {
+		var rec []byte
+		if idx := bytes.IndexByte(rem, recordSep); idx >= 0 {
+			rec, rem = rem[:idx], rem[idx+1:]
+		} else {
+			rec, rem = rem, nil
+		}
+		if err := agg.addRecord(rec); err != nil {
+			return RepoStats{}, err
+		}
+	}
+	return agg.finish(), nil
 }
 
 // ParseLogReader streams git log output formatted with "%aN%x1f%aE%x1f%aI%x1e"
 // and aggregates it into RepoStats.
 func ParseLogReader(r io.Reader) (RepoStats, error) {
-	type authorAccum struct {
-		name    string
-		email   string
-		commits int
-	}
-
-	var stats RepoStats
-	authors := map[string]*authorAccum{}
-	months := map[string]int{}
-
-	br := bufio.NewReader(r)
+	agg := newLogAggregator()
+	br := bufio.NewReaderSize(r, 32*1024)
+	var scratch []byte
 	for {
-		rec, err := br.ReadString(recordSep)
+		rec, err := br.ReadSlice(recordSep)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			scratch = append(scratch[:0], rec...)
+			for errors.Is(err, bufio.ErrBufferFull) {
+				rec, err = br.ReadSlice(recordSep)
+				scratch = append(scratch, rec...)
+			}
+			rec = scratch
+		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return RepoStats{}, fmt.Errorf("read git log: %w", err)
 		}
-		rec = strings.TrimRight(rec, string(recordSep))
-		rec = strings.TrimLeft(rec, "\r\n")
-		if rec != "" {
-			parts := strings.Split(rec, fieldSep)
-			if len(parts) < 3 {
-				return RepoStats{}, fmt.Errorf("malformed git log record: %q", rec)
-			}
-			name := strings.TrimSpace(parts[0])
-			email := strings.TrimSpace(parts[1])
-			rawTime := strings.TrimSpace(parts[2])
-			ts, parseErr := time.Parse(time.RFC3339, rawTime)
-			if parseErr != nil {
-				return RepoStats{}, fmt.Errorf("parse commit timestamp %q: %w", rawTime, parseErr)
-			}
-
-			stats.TotalCommits++
-			if stats.FirstCommit.IsZero() || ts.Before(stats.FirstCommit) {
-				stats.FirstCommit = ts
-			}
-			if stats.LastCommit.IsZero() || ts.After(stats.LastCommit) {
-				stats.LastCommit = ts
-			}
-
-			stats.ByWeekday[ts.Weekday()]++
-			stats.ByHour[ts.Hour()]++
-			months[ts.Format("2006-01")]++
-
-			key := strings.ToLower(email)
-			if key == "" {
-				key = strings.ToLower(name)
-			}
-			acc, ok := authors[key]
-			if !ok {
-				acc = &authorAccum{name: name, email: email}
-				authors[key] = acc
-			} else if acc.name == "" && name != "" {
-				acc.name = name
-			}
-			acc.commits++
+		if addErr := agg.addRecord(rec); addErr != nil {
+			return RepoStats{}, addErr
 		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 	}
-
-	if stats.TotalCommits == 0 {
-		return stats, nil
-	}
-
-	stats.TotalAuthors = len(authors)
-	stats.Authors = make([]AuthorStat, 0, len(authors))
-	for _, acc := range authors {
-		stats.Authors = append(stats.Authors, AuthorStat{
-			Name:       acc.name,
-			Email:      acc.email,
-			Commits:    acc.commits,
-			Percentage: float64(acc.commits) * 100 / float64(stats.TotalCommits),
-		})
-	}
-	slices.SortFunc(stats.Authors, func(a, b AuthorStat) int {
-		if a.Commits != b.Commits {
-			if a.Commits > b.Commits {
-				return -1
-			}
-			return 1
-		}
-		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
-			return c
-		}
-		return strings.Compare(strings.ToLower(a.Email), strings.ToLower(b.Email))
-	})
-
-	stats.ByMonth = make([]MonthStat, 0, len(months))
-	for month, count := range months {
-		stats.ByMonth = append(stats.ByMonth, MonthStat{Month: month, Commits: count})
-	}
-	slices.SortFunc(stats.ByMonth, func(a, b MonthStat) int {
-		return strings.Compare(a.Month, b.Month)
-	})
-
-	return stats, nil
+	return agg.finish(), nil
 }
 
 // Benchmark measures local Git operation latencies (status, rev-list count,

@@ -28,25 +28,44 @@ type changeNode struct {
 
 // areaKeys are the keys of the rows grouping each area's files, which end
 // in a slash like a directory's but start with a byte no path does.
-var areaKeys = map[Area]string{AreaStaged: "\x00staged/", AreaUnstaged: "\x00unstaged/"}
+var areaKeys = [3]string{AreaStaged: "\x00staged/", AreaUnstaged: "\x00unstaged/"}
 
 // fileKey is the tree key of a file's row.
-func fileKey(f FileChange) string { return areaKeys[f.Area] + f.Path }
+func fileKey(f FileChange) string {
+	prefix := areaKeys[f.Area]
+	if prefix == "" {
+		return f.Path
+	}
+	return prefix + f.Path
+}
 
 func newChangeTree(files []FileChange) changeTree {
-	t := changeTree{nodes: map[string]*changeNode{}}
-	add := func(parent, key string) {
-		if parent == "" {
-			t.roots = append(t.roots, key)
-		} else {
-			t.nodes[parent].children = append(t.nodes[parent].children, key)
-		}
+	if len(files) == 0 {
+		return changeTree{nodes: map[string]*changeNode{}}
 	}
-	for _, f := range files {
+	t := changeTree{nodes: make(map[string]*changeNode, len(files)*2)}
+	fileSlab := make([]changeNode, len(files))
+	var dirSlab []changeNode
+	allocDir := func() *changeNode {
+		if len(dirSlab) == 0 {
+			dirSlab = make([]changeNode, 64)
+		}
+		n := &dirSlab[0]
+		dirSlab = dirSlab[1:]
+		return n
+	}
+	for idx, f := range files {
 		parent := areaKeys[f.Area]
-		if parent != "" && t.nodes[parent] == nil {
-			t.nodes[parent] = &changeNode{children: []string{}, area: f.Area}
-			add("", parent)
+		var parentNode *changeNode
+		if parent != "" {
+			parentNode = t.nodes[parent]
+			if parentNode == nil {
+				parentNode = allocDir()
+				parentNode.children = make([]string, 0, 8)
+				parentNode.area = f.Area
+				t.nodes[parent] = parentNode
+				t.roots = append(t.roots, parent)
+			}
 		}
 		key := fileKey(f)
 		for i := len(parent); i < len(key); i++ {
@@ -54,14 +73,30 @@ func newChangeTree(files []FileChange) changeTree {
 				continue
 			}
 			dir := key[:i+1]
-			if t.nodes[dir] == nil {
-				t.nodes[dir] = &changeNode{name: key[len(parent):i], children: []string{}}
-				add(parent, dir)
+			dn := t.nodes[dir]
+			if dn == nil {
+				dn = allocDir()
+				dn.name = key[len(parent):i]
+				dn.children = make([]string, 0, 4)
+				t.nodes[dir] = dn
+				if parentNode == nil {
+					t.roots = append(t.roots, dir)
+				} else {
+					parentNode.children = append(parentNode.children, dir)
+				}
 			}
 			parent = dir
+			parentNode = dn
 		}
-		t.nodes[key] = &changeNode{name: key[len(parent):], file: f}
-		add(parent, key)
+		fn := &fileSlab[idx]
+		fn.name = key[len(parent):]
+		fn.file = f
+		t.nodes[key] = fn
+		if parentNode == nil {
+			t.roots = append(t.roots, key)
+		} else {
+			parentNode.children = append(parentNode.children, key)
+		}
 	}
 	if len(t.roots) > 0 && t.nodes[t.roots[0]].area != AreaAll {
 		// The staged files come last, above the commit's message.
@@ -79,23 +114,32 @@ func newChangeTree(files []FileChange) changeTree {
 // newFlatChangeTree lists changed files directly under their area (or root
 // for AreaAll) with their full relative path as their name, without folders.
 func newFlatChangeTree(files []FileChange) changeTree {
-	t := changeTree{nodes: map[string]*changeNode{}}
-	add := func(parent, key string) {
-		if parent == "" {
-			t.roots = append(t.roots, key)
-		} else {
-			t.nodes[parent].children = append(t.nodes[parent].children, key)
-		}
+	if len(files) == 0 {
+		return changeTree{nodes: map[string]*changeNode{}}
 	}
-	for _, f := range files {
+	t := changeTree{nodes: make(map[string]*changeNode, len(files)+2)}
+	fileSlab := make([]changeNode, len(files))
+	for idx, f := range files {
 		parent := areaKeys[f.Area]
-		if parent != "" && t.nodes[parent] == nil {
-			t.nodes[parent] = &changeNode{children: []string{}, area: f.Area}
-			add("", parent)
+		var parentNode *changeNode
+		if parent != "" {
+			parentNode = t.nodes[parent]
+			if parentNode == nil {
+				parentNode = &changeNode{children: make([]string, 0, len(files)), area: f.Area}
+				t.nodes[parent] = parentNode
+				t.roots = append(t.roots, parent)
+			}
 		}
 		key := fileKey(f)
-		t.nodes[key] = &changeNode{name: f.Path, file: f}
-		add(parent, key)
+		fn := &fileSlab[idx]
+		fn.name = f.Path
+		fn.file = f
+		t.nodes[key] = fn
+		if parentNode == nil {
+			t.roots = append(t.roots, key)
+		} else {
+			parentNode.children = append(parentNode.children, key)
+		}
 	}
 	if len(t.roots) > 0 && t.nodes[t.roots[0]].area != AreaAll {
 		slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[b].area, t.nodes[a].area) })
@@ -126,15 +170,19 @@ func (t changeTree) compact(keys []string) []string {
 		keys[i] = key
 		n.children = t.compact(n.children)
 	}
+	if len(keys) <= 1 {
+		return keys
+	}
 	slices.SortFunc(keys, func(a, b string) int {
-		da, db := t.nodes[a].children != nil, t.nodes[b].children != nil
+		na, nb := t.nodes[a], t.nodes[b]
+		da, db := na.children != nil, nb.children != nil
 		if da != db {
 			if da {
 				return -1
 			}
 			return 1
 		}
-		return cmp.Compare(t.nodes[a].name, t.nodes[b].name)
+		return cmp.Compare(na.name, nb.name)
 	})
 	return keys
 }

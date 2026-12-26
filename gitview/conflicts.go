@@ -28,81 +28,92 @@ type ConflictBlock struct {
 	Choice      ConflictChoice
 }
 
+func trimConflictLineEnd(line string) string {
+	for len(line) > 0 && (line[len(line)-1] == '\n' || line[len(line)-1] == '\r') {
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
+func nextConflictLine(text string, pos int) (line string, next int) {
+	if idx := strings.IndexByte(text[pos:], '\n'); idx >= 0 {
+		end := pos + idx + 1
+		return text[pos:end], end
+	}
+	return text[pos:], len(text)
+}
+
 // ParseConflictBlocks splits conflicted file text into plain context blocks
 // and Git conflict hunks (supporting both standard 2-way and diff3 markers).
 func ParseConflictBlocks(text string) []ConflictBlock {
 	if text == "" {
 		return nil
 	}
-	var lines []string
-	for line := range strings.Lines(text) {
-		lines = append(lines, line)
-	}
 	var blocks []ConflictBlock
-	var plain strings.Builder
-	flushPlain := func() {
-		if plain.Len() > 0 {
-			blocks = append(blocks, ConflictBlock{Text: plain.String()})
-			plain.Reset()
-		}
-	}
-	for i := 0; i < len(lines); {
-		trimmed := strings.TrimRight(lines[i], "\r\n")
-		if !strings.HasPrefix(trimmed, "<<<<<<<") {
-			plain.WriteString(lines[i])
-			i++
+	plainStart := 0
+	for pos := 0; pos < len(text); {
+		line, next := nextConflictLine(text, pos)
+		if !strings.HasPrefix(line, "<<<<<<<") {
+			pos = next
 			continue
 		}
-		oursLabel := strings.TrimSpace(strings.TrimPrefix(trimmed, "<<<<<<<"))
-		j := i + 1
-		var ours, base, theirs strings.Builder
+		trimmed := trimConflictLineEnd(line)
+		oursLabel := strings.TrimSpace(trimmed[7:])
+		oursStart, oursEnd := next, next
+		baseStart, baseEnd := next, next
+		theirsStart, theirsEnd := next, next
 		stage := 0 // 0=ours, 1=base, 2=theirs
 		closed := false
 		theirsLabel := ""
-		for j < len(lines) {
-			t := strings.TrimRight(lines[j], "\r\n")
+		j := next
+		for j < len(text) {
+			ln, jNext := nextConflictLine(text, j)
 			switch {
-			case stage == 0 && strings.HasPrefix(t, "|||||||"):
+			case stage == 0 && strings.HasPrefix(ln, "|||||||"):
 				stage = 1
-			case (stage == 0 || stage == 1) && strings.HasPrefix(t, "======="):
+				baseStart, baseEnd = jNext, jNext
+			case (stage == 0 || stage == 1) && strings.HasPrefix(ln, "======="):
 				stage = 2
-			case stage == 2 && strings.HasPrefix(t, ">>>>>>>"):
-				theirsLabel = strings.TrimSpace(strings.TrimPrefix(t, ">>>>>>>"))
+				theirsStart, theirsEnd = jNext, jNext
+			case stage == 2 && strings.HasPrefix(ln, ">>>>>>>"):
+				theirsLabel = strings.TrimSpace(trimConflictLineEnd(ln)[7:])
 				closed = true
 			default:
 				switch stage {
 				case 0:
-					ours.WriteString(lines[j])
+					oursEnd = jNext
 				case 1:
-					base.WriteString(lines[j])
+					baseEnd = jNext
 				case 2:
-					theirs.WriteString(lines[j])
+					theirsEnd = jNext
 				}
 			}
-			j++
+			j = jNext
 			if closed {
 				break
 			}
 		}
 		if !closed {
 			// Unterminated marker: keep remaining lines verbatim as plain text.
-			for k := i; k < len(lines); k++ {
-				plain.WriteString(lines[k])
-			}
 			break
 		}
-		flushPlain()
+		if pos > plainStart {
+			blocks = append(blocks, ConflictBlock{Text: text[plainStart:pos]})
+		}
 		blocks = append(blocks, ConflictBlock{
 			IsConflict:  true,
 			OursLabel:   oursLabel,
 			TheirsLabel: theirsLabel,
-			Base:        base.String(),
-			Ours:        ours.String(),
-			Theirs:      theirs.String(),
+			Base:        text[baseStart:baseEnd],
+			Ours:        text[oursStart:oursEnd],
+			Theirs:      text[theirsStart:theirsEnd],
 		})
-		i = j
+		pos = j
+		plainStart = j
 	}
-	flushPlain()
+	if plainStart < len(text) {
+		blocks = append(blocks, ConflictBlock{Text: text[plainStart:]})
+	}
 	return blocks
 }
 
