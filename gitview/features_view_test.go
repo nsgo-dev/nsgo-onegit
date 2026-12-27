@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base/diff"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 // fileRow is the selector of a file's row in a pane's tree of area.
@@ -50,6 +51,45 @@ func TestViewConflictBannerResolvesAndContinues(t *testing.T) {
 	wait(func() bool { return v.syncingOp() == "" && !v.Loading() && v.repo.operation.Kind == OperationNone })
 	if subject, _ := v.git.Run(repo, "log", "-1", "--format=%s"); !strings.HasPrefix(subject, "Merge") {
 		t.Fatalf("merge commit %q", subject)
+	}
+}
+
+// TestNarrowBannersKeepTheirText shows a stopped merge and a bisect in a view
+// that is 400 wide, as in a side column: text and buttons have their own lines.
+func TestNarrowBannersKeepTheirText(t *testing.T) {
+	merging := testRepo(t)
+	git(t, merging, "switch", "-q", "-c", "topic")
+	git(t, merging, "commit", "-q", "--allow-empty", "-m", "topic")
+	git(t, merging, "switch", "-q", "main")
+	git(t, merging, "merge", "-q", "--no-commit", "--no-ff", "topic")
+	bisecting := testRepo(t)
+	git(t, bisecting, "bisect", "start")
+	for _, c := range []struct {
+		repo, text string
+		buttons    []string
+	}{
+		{merging, "text:All conflicts resolved", []string{"operation-continue", "operation-abort"}},
+		{bisecting, "text:Test the checked out commit and mark it to narrow down the regression.", []string{"bisect-good", "bisect-bad", "bisect-skip", "bisect-reset"}},
+	} {
+		var v *View
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			v = New(Options{Dispatch: cx.Post})
+			cx.Cleanup(v.Close)
+			return v.Node()
+		}, nsgotest.Size(400, 700))
+		v.SetPath(c.repo)
+		app.WaitFor(c.text, 5*time.Second)
+		if w := app.Find(c.text).Frame.Size.Width; w < 140 {
+			t.Errorf("%s has %v", c.text, w)
+		}
+		for _, id := range c.buttons {
+			if f := app.Find("id:" + id).Frame; f.Origin.X+f.Size.Width > 400 {
+				t.Errorf("%s reaches to %v", id, f.Origin.X+f.Size.Width)
+			}
+		}
+		if t.Failed() {
+			t.Log(app.Dump())
+		}
 	}
 }
 
