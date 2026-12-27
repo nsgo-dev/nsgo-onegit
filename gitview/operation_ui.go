@@ -41,6 +41,17 @@ func (v *View) conflictCount() int {
 	return count
 }
 
+// bannerMessageStyle is the text of a banner after its title. In a narrow view
+// it takes a line of its own, and so do the banner's actions.
+var bannerMessageStyle = core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(140), MinWidth: core.Pt(0)}
+
+// bannerActions keeps the buttons of a banner beside each other.
+func bannerActions(gap core.Points, buttons ...core.Node) core.Node {
+	actions := row(gap, buttons...)
+	actions.Style.FlexShrink = core.NoShrink
+	return actions
+}
+
 // operationBanner shows the stopped operation above the section, with the
 // conflicts left and the actions that finish or undo it, or the bisect
 // controls during an active bisect.
@@ -49,8 +60,7 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 	bisectBanner := core.Show{When: func() bool { v.track(); return v.repo.operation.Kind == OperationBisect }, Then: func(cx *core.Scope) core.Node {
 		label := core.Text{Content: v.text("operation_bisect"), MaxLines: 1,
 			Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexShrink: core.NoShrink}, StyleFunc: textStyle(colors.Text)}
-		hint := core.Text{Content: v.text("bisect_banner_hint"), MaxLines: 1,
-			Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: textStyle(colors.Muted)}
+		hint := core.Text{Content: v.text("bisect_banner_hint"), MaxLines: 2, Style: bannerMessageStyle, StyleFunc: textStyle(colors.Muted)}
 		disabled := v.is(func() bool { return !v.canSync() })
 		goodBtn := ui.Button{Text: v.text("bisect_good"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-good",
 			Disabled: disabled, OnPress: func() { v.bisectMark("good", "") }}
@@ -62,9 +72,10 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 			Disabled: disabled, OnPress: v.bisectReset}
 		barItems := []core.Node{tintedIcon(lucide.Bug, 15, colors.Accent), label, hint}
 		if !v.opts.ReadOnly {
-			barItems = append(barItems, goodBtn, badBtn, skipBtn, resetBtn)
+			barItems = append(barItems, bannerActions(6, goodBtn, badBtn, skipBtn, resetBtn))
 		}
 		bar := row(6, barItems...)
+		bar.Style.Wrap = core.Wrap
 		bar.TestID = "bisect-banner"
 		bar.Style.Padding = core.Symmetric(6, 8)
 		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Accent(), 0.12)} }
@@ -85,7 +96,7 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 				return v.textf("operation_conflicts", map[string]any{"Count": conflicts})
 			}
 			return v.text("operation_resolved")
-		}, MaxLines: 1, Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: textStyle(colors.Muted)}
+		}, MaxLines: 2, Style: bannerMessageStyle, StyleFunc: textStyle(colors.Muted)}
 		canContinue := func() bool { return v.canSync() && v.current != nil && v.current.loaded && v.conflictCount() == 0 }
 		continueButton := ui.Button{Text: v.text("operation_continue"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "operation-continue",
 			Disabled: v.is(func() bool { return !canContinue() }), OnPress: func() {
@@ -100,9 +111,10 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 			}}
 		barItems := []core.Node{tintedIcon(lucide.TriangleAlert, 15, colors.Warn), label, message}
 		if !v.opts.ReadOnly {
-			barItems = append(barItems, continueButton, abortButton)
+			barItems = append(barItems, bannerActions(8, continueButton, abortButton))
 		}
 		bar := row(8, barItems...)
+		bar.Style.Wrap = core.Wrap
 		bar.Style.Padding = core.Symmetric(6, 8)
 		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.12)} }
 		edge := core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.35)} }}
