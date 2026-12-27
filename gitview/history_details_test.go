@@ -315,3 +315,67 @@ func TestCommitRowDefaultAndCompactModes(t *testing.T) {
 	compactApp.Press("id:toggle-details")
 	compactApp.WaitFor("id:commit-message-pane >> text:"+compactView.repo.commits[0].Hash, 2*time.Second)
 }
+
+// TestNarrowHistoryKeepsRefsReadable shows the history beside the refs in a
+// view that is 400 wide, as in a side column: a row gives up its date before
+// the labels, of which one stays readable and the others are counted.
+func TestNarrowHistoryKeepsRefsReadable(t *testing.T) {
+	repo, _ := filepath.EvalSymlinks(tempDir(t))
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=Alice Example", "GIT_AUTHOR_EMAIL=alice@example.com", "GIT_COMMITTER_NAME=Alice Example", "GIT_COMMITTER_EMAIL=alice@example.com")
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := g.Run(repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("commit", "-q", "--allow-empty", "-m", "feat: greet by name")
+	run("branch", "feature/a-very-long-name-of-a-branch")
+	run("commit", "-q", "--allow-empty", "-m", "docs: explain at length what the program does")
+	run("tag", "v1")
+	run("branch", "topic")
+	run("bisect", "start")
+	run("bisect", "bad")
+	for _, compact := range []bool{true, false} {
+		var v *View
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			v = New(Options{Dispatch: cx.Post, Host: envHost(g), CompactCommitRows: compact})
+			cx.Cleanup(v.Close)
+			return v.Node()
+		}, nsgotest.Size(400, 700))
+		v.SetPath(repo)
+		app.WaitUntil(5*time.Second, func() bool { return !v.Loading() && len(v.repo.commits) == 2 && v.repo.bisect.Active })
+		app.WaitFor("id:history >> id:bisect-pill-bad", 2*time.Second)
+		list := app.Find("id:history").Frame
+		right := list.Origin.X + list.Size.Width
+		width := func(selector string) core.Points {
+			t.Helper()
+			f := app.Find(selector).Frame
+			if f.Origin.X < list.Origin.X || f.Origin.X+f.Size.Width > right {
+				t.Errorf("%s at %v reaches out of the list %v", selector, f, list)
+			}
+			return f.Size.Width
+		}
+		for selector, least := range map[string]core.Points{
+			"id:history >> id:bisect-pill-bad":                                               30,
+			"id:history >> id:commit-ref-pill-branches/main":                                 45,
+			"id:history >> id:commit-more-refs":                                              10,
+			"id:history >> id:commit-ref-pill-branches/feature/a-very-long-name-of-a-branch": 64,
+			"id:history >> text:docs: explain at length what the program does":               40,
+			"id:history >> text:feat: greet by name":                                         64,
+		} {
+			if w := width(selector); w < least {
+				t.Errorf("compact %v: %s is %v wide, want at least %v", compact, selector, w, least)
+			}
+		}
+		if n := len(app.Query("id:history >> id:commit-row-author-tooltip")); n != 2 {
+			t.Errorf("compact %v: %d rows show their author, want 2", compact, n)
+		}
+		if app.Exists("id:history >> text:" + time.Now().Format("2006-01-02")) {
+			t.Errorf("compact %v: a narrow row shows the date", compact)
+		}
+		if t.Failed() {
+			t.Log(app.Dump())
+		}
+	}
+}

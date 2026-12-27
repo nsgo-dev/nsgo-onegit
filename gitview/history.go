@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/commitgraph"
@@ -50,6 +51,8 @@ type historyState struct {
 	open          bool
 	detail        int
 	height, panel core.Points
+	// rows is how the list's rows are laid out at its width.
+	rows rowLayout
 	// changes holds the selected commit's changed files and files all of
 	// its files.
 	changes, files *filePane
@@ -59,6 +62,31 @@ type historyState struct {
 	selection *ui.Selection
 	graph     *commitgraph.History
 	list      *core.Ref
+}
+
+// rowLayout is what a commit row shows beside its graph and subject. The
+// narrower the list, the less: first the author's name and the hash go, then
+// the date and all refs but one, last the author's picture.
+type rowLayout int
+
+const (
+	rowFull rowLayout = iota
+	rowCompact
+	rowNarrow
+	rowTiny
+)
+
+// rowLayoutAt is the layout of the rows of a list that is width wide.
+func rowLayoutAt(width core.Points) rowLayout {
+	switch {
+	case width < 240:
+		return rowTiny
+	case width < 480:
+		return rowNarrow
+	case width < 620:
+		return rowCompact
+	}
+	return rowFull
 }
 
 func (v *View) initHistory() {
@@ -600,8 +628,8 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 	return core.View{Style: ui.FillRest, Children: []core.Node{
 		v.findBar(cx),
 		core.View{Style: ui.FillRest, OnLayout: func(b core.Bounds) {
-			if h.height != b.Size.Height {
-				h.height = b.Size.Height
+			if rows := rowLayoutAt(b.Size.Width); h.height != b.Size.Height || h.rows != rows {
+				h.height, h.rows = b.Size.Height, rows
 				v.invalidate()
 			}
 		}, Children: []core.Node{list, v.commitDetailsSplitter(cx), v.commitDetails(cx)}},
@@ -667,7 +695,15 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		column         int
 		bisect         string
 		worktrees      string
+		rows           rowLayout
 	}
+	rows := core.NewMemo(cx, func() rowLayout {
+		v.track()
+		if v.opts.CompactCommitRows {
+			return max(h.rows, rowCompact)
+		}
+		return h.rows
+	})
 	at := func() Commit {
 		v.track()
 		c, _ := v.commitAt(item().Index)
@@ -689,7 +725,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 			}
 		}
 		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column, bisect: bisect,
-			worktrees: strings.Join(worktrees, "\n")}
+			worktrees: strings.Join(worktrees, "\n"), rows: rows.Get()}
 	})
 	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
@@ -718,62 +754,76 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		cx.Untrack(func() { node = v.avatarStack(cx, at(), 16) })
 		return node
 	})
-	var trailing []core.Node
-	if v.opts.CompactCommitRows {
-		authorTip := func() string {
-			c := at()
-			if len(c.CoAuthors) == 0 {
-				return c.Author
-			}
-			names := make([]string, 0, 1+len(c.CoAuthors))
-			if c.Author != "" {
-				names = append(names, c.Author)
-			}
-			for _, p := range c.CoAuthors {
-				if p.Name != "" {
-					names = append(names, p.Name)
-				}
-			}
-			return strings.Join(names, ", ")
-		}
-		trailing = []core.Node{
-			ui.Tooltip{
-				TextFunc: authorTip,
-				TestID:   "commit-row-author-tooltip",
-				Style:    core.Style{FlexShrink: core.NoShrink},
-				Trigger:  avatarNode,
-			},
-			mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
-				core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums}),
-		}
-	} else {
-		trailing = []core.Node{
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
-				avatarNode,
-				core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
-					Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
-			}},
-			mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
-			mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
-				core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums}),
-		}
+	date := func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }
+	dateNode := func() core.Node {
+		return mutedText(date, 112, core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums})
 	}
-	rowChildren := append([]core.Node{
+	authorTip := func(withDate bool) string {
+		c := at()
+		names := make([]string, 0, 1+len(c.CoAuthors))
+		if c.Author != "" {
+			names = append(names, c.Author)
+		}
+		for _, p := range c.CoAuthors {
+			if p.Name != "" {
+				names = append(names, p.Name)
+			}
+		}
+		tip := strings.Join(names, ", ")
+		if withDate {
+			tip += "\n" + date()
+		}
+		return tip
+	}
+	trailing := func(l rowLayout) core.Node {
+		if l == rowTiny {
+			return nil
+		}
+		if l == rowFull {
+			return core.Group{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
+					avatarNode,
+					core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
+						Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+				}},
+				mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
+				dateNode(),
+			}
+		}
+		avatar := ui.Tooltip{
+			TextFunc: func() string { return authorTip(l == rowNarrow) },
+			TestID:   "commit-row-author-tooltip",
+			Style:    core.Style{FlexShrink: core.NoShrink},
+			Trigger:  avatarNode,
+		}
+		if l == rowNarrow {
+			return avatar
+		}
+		return core.Group{avatar, dateNode()}
+	}
+	rowChildren := []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := pills.Get()
 			if l.refs == "" && l.bisect == "" {
 				return nil
 			}
-			// Refs give way to the subject rather than hiding it.
+			// Refs give way to the subject rather than hiding it. In a narrow
+			// row, where they would vanish, one keeps a readable width.
 			var node core.Node
 			cx.Untrack(func() {
 				var items []core.Node
 				if l.bisect != "" {
 					items = append(items, v.bisectPill(cx, l.bisect))
 				}
+				var refs []string
 				if l.refs != "" {
-					items = append(items, v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)...)
+					refs = strings.Split(l.refs, "\n")
 				}
+				if l.rows >= rowNarrow {
+					node = append(core.Group(items), v.narrowRefPills(cx, refs, l.upstream, l.column)...)
+					return
+				}
+				items = append(items, v.refPills(cx, refs, l.upstream, l.column)...)
 				pillsStyle := core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, Overflow: core.Hidden}
 				if !v.opts.CompactCommitRows {
 					pillsStyle.MaxWidth = core.Pt(320)
@@ -782,11 +832,23 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 			})
 			return node
 		}),
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), Gap: 4},
+			StyleFunc: func() core.Style {
+				if rows.Get() >= rowNarrow {
+					return core.Style{MinWidth: core.Pt(64)}
+				}
+				return core.Style{MinWidth: core.Pt(120)}
+			},
 			Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
 				return tintedIcon(lucide.CornerDownLeft, 12, colors.Faint)
 			}}}},
-	}, trailing...)
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			l := rows.Get()
+			var node core.Node
+			cx.Untrack(func() { node = trailing(l) })
+			return node
+		}),
+	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			if c := core.Untracked(cx, at); c.Hash != "" {
@@ -815,71 +877,118 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 // branch a worktree has checked out, the shown one's included, carries a
 // folder, and a remote branch the mark of its remote's host.
 func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column int) []core.Node {
-	colors := ui.ColorsOf(cx)
 	head := slices.ContainsFunc(refs, isHeadRef)
 	var pills []core.Node
 	for _, ref := range refs {
-		icon, name, current, tag, worktree := lucide.GitBranch, ref, ref == upstream, false, false
-		switch {
-		case strings.HasPrefix(ref, "tag: "):
-			icon, name, current, tag = lucide.Tag, strings.TrimPrefix(ref, "tag: "), head, true
-		case isHeadRef(ref):
-			icon, name, current = lucide.CircleDot, strings.TrimPrefix(ref, "HEAD -> "), true
-			worktree = ref != "HEAD"
-		case strings.HasSuffix(ref, "/HEAD"):
-			continue
-		default:
-			if remote := refRemote(v.repo.github, ref); remote != "" {
-				icon = remoteIcon(v.repo.github, remote)
-			} else {
-				worktree = v.checkedOut(ref)
-			}
+		if pill, _, ok := v.refPill(cx, ref, upstream, column, head); ok {
+			pills = append(pills, pill)
 		}
-		if worktree {
-			icon = lucide.FolderGit2
-		}
-		mark := tintedIcon(icon, 11, colors.Text).(core.Icon)
-		if worktree {
-			mark.TestID = "worktree-mark"
-		}
-		weight := ui.Regular
-		if current {
-			weight = ui.Bold
-		}
-		label := styledText(name, 11, weight, colors.Text)
-		label.MaxLines = 1
-		pill := core.View{
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
-				Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
-			StyleFunc: func() core.Style {
-				border, background := refColors(column, cx.Dark())
-				if tag {
-					border, background = tagColors(cx.Dark())
-				}
-				return core.Style{BorderColor: border, Background: background}
-			},
-			Children: []core.Node{mark, label},
-		}
-		// Attach ref context menu directly to each ref pill (branch, remote branch, or tag).
-		if ref != "HEAD" {
-			pillGroup := "branches"
-			if tag {
-				pillGroup = "tags"
-			} else if refRemote(v.repo.github, name) != "" {
-				pillGroup = "remotes"
-			}
-			pillName := name
-			pill.TestID = "commit-ref-pill-" + pillGroup + "/" + pillName
-			pill.OnContextMenu = v.menuOn(cx, func() []core.MenuItem {
-				if n := findRefNode(v.refTreeFor(pillGroup), pillName); n != nil {
-					return v.refMenu(cx, nodeTarget(pillGroup, n), n)
-				}
-				return nil
-			})
-		}
-		pills = append(pills, pill)
 	}
 	return pills
+}
+
+// narrowRefPills labels the ref that matters most at a commit, the checkout's
+// if it is among them, and counts the others, whose names show on hover.
+func (v *View) narrowRefPills(cx *core.Scope, refs []string, upstream string, column int) []core.Node {
+	colors := ui.ColorsOf(cx)
+	head := slices.IndexFunc(refs, isHeadRef)
+	if head > 0 {
+		refs = slices.Concat(refs[head:head+1], refs[:head], refs[head+1:])
+	}
+	var first core.View
+	var names []string
+	for _, ref := range refs {
+		if pill, name, ok := v.refPill(cx, ref, upstream, column, head >= 0); ok {
+			if len(names) == 0 {
+				first = pill
+			}
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	first.Style.MaxWidth = core.Pt(140)
+	if utf8.RuneCountInString(names[0]) > 6 {
+		first.Style.FlexShrink, first.Style.MinWidth = core.Shrink(1), core.Pt(64)
+	}
+	pills := []core.Node{first}
+	if more := len(names) - 1; more > 0 {
+		count := styledText("+"+strconv.Itoa(more), 11, ui.Regular, colors.Muted)
+		count.MaxLines = 1
+		others := strings.Join(names[1:], "\n")
+		pills = append(pills, ui.Tooltip{TestID: "commit-more-refs", TextFunc: func() string { return others },
+			Style:   core.Style{FlexShrink: core.NoShrink},
+			Trigger: core.View{Style: core.Style{Height: core.Pt(18), JustifyContent: core.JustifyCenter}, Children: []core.Node{count}}})
+	}
+	return pills
+}
+
+// refPill labels ref, one of the refs at a commit, and returns its name. A
+// remote's HEAD alias has no label.
+func (v *View) refPill(cx *core.Scope, ref, upstream string, column int, head bool) (pill core.View, name string, ok bool) {
+	colors := ui.ColorsOf(cx)
+	icon, current, tag, worktree := lucide.GitBranch, ref == upstream, false, false
+	name = ref
+	switch {
+	case strings.HasPrefix(ref, "tag: "):
+		icon, name, current, tag = lucide.Tag, strings.TrimPrefix(ref, "tag: "), head, true
+	case isHeadRef(ref):
+		icon, name, current = lucide.CircleDot, strings.TrimPrefix(ref, "HEAD -> "), true
+		worktree = ref != "HEAD"
+	case strings.HasSuffix(ref, "/HEAD"):
+		return core.View{}, "", false
+	default:
+		if remote := refRemote(v.repo.github, ref); remote != "" {
+			icon = remoteIcon(v.repo.github, remote)
+		} else {
+			worktree = v.checkedOut(ref)
+		}
+	}
+	if worktree {
+		icon = lucide.FolderGit2
+	}
+	mark := tintedIcon(icon, 11, colors.Text).(core.Icon)
+	if worktree {
+		mark.TestID = "worktree-mark"
+	}
+	weight := ui.Regular
+	if current {
+		weight = ui.Bold
+	}
+	label := styledText(name, 11, weight, colors.Text)
+	label.MaxLines = 1
+	mark.Style.FlexShrink, label.Style.FlexShrink, label.Style.MinWidth = core.NoShrink, core.Shrink(1), core.Pt(0)
+	pill = core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
+			Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
+		StyleFunc: func() core.Style {
+			border, background := refColors(column, cx.Dark())
+			if tag {
+				border, background = tagColors(cx.Dark())
+			}
+			return core.Style{BorderColor: border, Background: background}
+		},
+		Children: []core.Node{mark, label},
+	}
+	// Attach ref context menu directly to each ref pill (branch, remote branch, or tag).
+	if ref != "HEAD" {
+		pillGroup := "branches"
+		if tag {
+			pillGroup = "tags"
+		} else if refRemote(v.repo.github, name) != "" {
+			pillGroup = "remotes"
+		}
+		pillName := name
+		pill.TestID = "commit-ref-pill-" + pillGroup + "/" + pillName
+		pill.OnContextMenu = v.menuOn(cx, func() []core.MenuItem {
+			if n := findRefNode(v.refTreeFor(pillGroup), pillName); n != nil {
+				return v.refMenu(cx, nodeTarget(pillGroup, n), n)
+			}
+			return nil
+		})
+	}
+	return pill, name, true
 }
 
 // bisectPill draws a subtle good/bad badge on commits marked during bisect.
