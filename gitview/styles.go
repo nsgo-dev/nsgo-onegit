@@ -1,6 +1,11 @@
 package gitview
 
-import "github.com/nsgo-dev/nsgo/core"
+import (
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
+)
 
 // tintedIcon draws a Lucide glyph size points square in the tint, which it follows.
 func tintedIcon(svg func() *core.SVG, size core.Points, tint func() core.Color) core.Node {
@@ -31,3 +36,37 @@ func inheritedColor() core.Color { return 0 }
 
 // fixedColor is c in every theme.
 func fixedColor(c core.Color) func() core.Color { return func() core.Color { return c } }
+
+// codeSize is the size of source and command output outside diffs.
+const codeSize core.Points = 11.5
+
+// codeText is source or command output whose tabs are four columns wide, as
+// a diff's, and stay tabs when copied. NSGo puts tab stops every eight spaces
+// of the text's own font, whatever its spans', so the text is half the size
+// of the span it shows.
+func codeText(content string, c func() core.Color) core.Text {
+	return core.Text{Style: core.Style{FontFamily: ui.Mono, FontSize: codeSize / 2}, StyleFunc: textStyle(c),
+		Spans: []core.Span{{Content: content, Style: core.Style{FontSize: codeSize}}}}
+}
+
+// spaceTabs replaces the tabs of a line with spaces up to the next of its
+// stops, four columns apart. It suits a line that is cut with an ellipsis,
+// which Windows would draw at codeText's half size, and never copied.
+func spaceTabs(line string) string {
+	if !strings.Contains(line, "\t") {
+		return line
+	}
+	var b strings.Builder
+	column := 0
+	for _, r := range line {
+		if r != '\t' {
+			b.WriteRune(r)
+			column++
+			continue
+		}
+		n := 4 - column%4
+		b.WriteString("    "[:n])
+		column += n
+	}
+	return b.String()
+}

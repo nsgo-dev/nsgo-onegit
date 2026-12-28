@@ -1229,14 +1229,19 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 								core.Text{
 									TestID:     "customcmd-output-text",
 									Selectable: core.SelectableOn,
-									ContentFunc: func() string {
-										s.track()
-										if o.output == "" && !o.running {
-											return s.text("（无输出）")
-										}
-										return o.output
-									},
-									Style: core.Style{FontSize: 12, FontFamily: core.FontMonospace, Color: core.ColorText},
+									// Tab stops are eight spaces of the text's own font apart, so half
+									// its span's size makes tabs four columns wide, as in diffs.
+									Style: core.Style{FontSize: 6, FontFamily: core.FontMonospace, Color: core.ColorText},
+									Spans: []core.Span{{
+										ContentFunc: func() string {
+											s.track()
+											if o.output == "" && !o.running {
+												return s.text("（无输出）")
+											}
+											return o.output
+										},
+										Style: core.Style{FontSize: 12},
+									}},
 								},
 							},
 						},

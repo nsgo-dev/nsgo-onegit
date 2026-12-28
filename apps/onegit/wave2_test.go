@@ -314,6 +314,14 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 	})
 	app.WaitFor("id:customcmd-output-dialog >> text:Hello Onegit on main", time.Second)
 	app.WaitFor("id:customcmd-output-dialog >> text:Finished (exit code 0)", time.Second)
+	// Tabs stay for copying, four columns wide: stops are eight spaces of
+	// the text's own font apart, half the size of the span's.
+	s.customCmdOutput.output = "\tindented"
+	s.invalidate()
+	app.Settle()
+	if out := app.Find("id:customcmd-output-text"); out.Text != "\tindented" || len(out.Spans) != 1 || out.Spans[0].Style.Font.Size != 2*out.TextStyle.Font.Size {
+		t.Fatalf("output %q in spans %+v over %+v", out.Text, out.Spans, out.TextStyle.Font)
+	}
 	// Window updates from background work, such as the Git view reloading
 	// after the command, keep the button a press may be landing on.
 	closeID := app.Find("id:customcmd-output-dialog >> id:close").ID

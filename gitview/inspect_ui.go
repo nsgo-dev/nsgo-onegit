@@ -230,7 +230,7 @@ func (v *View) blameRow(cx *core.Scope, l BlameLine) core.Node {
 		}
 		return t
 	}
-	r := row8(cell(l.Short, 72, colors.Muted, true), cell(l.Author, 120, colors.Text, false), cell(date, 96, colors.Muted, false), cell(l.Text, 0, colors.Text, true))
+	r := row8(cell(l.Short, 72, colors.Muted, true), cell(l.Author, 120, colors.Text, false), cell(date, 96, colors.Muted, false), cell(spaceTabs(l.Text), 0, colors.Text, true))
 	r.Style.Height = core.Pt(20)
 	return r
 }

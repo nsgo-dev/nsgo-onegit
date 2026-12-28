@@ -114,6 +114,8 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 						outText = v.text("activity_no_output")
 					}
 				}
+				output := codeText(outText, colors.Text)
+				output.Selectable, output.TestID = core.SelectableOn, "activity-output"
 				outputView := core.View{
 					Style: ui.FillRest.Merge(core.Style{CornerRadius: 6, BorderWidth: 1, Overflow: core.Hidden}),
 					StyleFunc: func() core.Style {
@@ -122,10 +124,7 @@ func (v *View) activityDialogView(cx *core.Scope) core.Node {
 					Children: []core.Node{ui.ScrollView{
 						Style:        ui.FillRest,
 						ContentStyle: core.Style{Padding: core.All(8)},
-						Children: []core.Node{core.Text{
-							Content: outText, Selectable: core.SelectableOn, TestID: "activity-output",
-							Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text),
-						}},
+						Children:     []core.Node{output},
 					}},
 				}
 				return core.View{Style: ui.FillRest.Merge(core.Style{Direction: core.Row, Gap: 10}), Children: []core.Node{listPane, outputView}}
