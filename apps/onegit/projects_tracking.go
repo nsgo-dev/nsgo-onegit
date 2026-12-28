@@ -61,8 +61,9 @@ func readRepoTracking(ctx context.Context, path string) (repoTracking, error) {
 	if err != nil {
 		return repoTracking{}, err
 	}
-	tracking, detached, unborn, _, hasAB := parseStatusBranch(string(out))
-	upstream := parseStatusUpstream(string(out))
+	statusOut := string(out)
+	tracking, detached, unborn, _, hasAB := parseStatusBranch(statusOut)
+	upstream := parseStatusUpstream(statusOut)
 	if !hasAB && !detached && !unborn {
 		revCtx, revCancel := context.WithTimeout(ctx, trackingTimeout)
 		defer revCancel()
@@ -86,7 +87,14 @@ func readRepoTracking(ctx context.Context, path string) (repoTracking, error) {
 // parseStatusUpstream extracts the `# branch.upstream` value from
 // `git status --porcelain=v2 --branch -z`.
 func parseStatusUpstream(output string) string {
-	for _, entry := range strings.Split(output, "\x00") {
+	rem := output
+	for len(rem) > 0 {
+		var entry string
+		if idx := strings.IndexByte(rem, 0); idx >= 0 {
+			entry, rem = rem[:idx], rem[idx+1:]
+		} else {
+			entry, rem = rem, ""
+		}
 		if !strings.HasPrefix(entry, "# ") {
 			if entry == "" {
 				continue
@@ -118,8 +126,15 @@ func readRepoHosting(ctx context.Context, path, upstream string, env []string) (
 }
 
 func parseRemoteURLConfig(output string) map[string]string {
-	remotes := map[string]string{}
-	for _, line := range strings.Split(output, "\n") {
+	remotes := make(map[string]string, 4)
+	rem := output
+	for len(rem) > 0 {
+		var line string
+		if idx := strings.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, ""
+		}
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -131,7 +146,7 @@ func parseRemoteURLConfig(output string) map[string]string {
 		if !strings.HasPrefix(key, "remote.") || !strings.HasSuffix(key, ".url") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
+		name := key[len("remote.") : len(key)-len(".url")]
 		rawURL = strings.TrimSpace(rawURL)
 		if name != "" && rawURL != "" {
 			if _, exists := remotes[name]; !exists {
@@ -157,7 +172,7 @@ func pickHostingRemote(remotes map[string]string, upstream string) (provider, we
 	if upstream != "" {
 		best := ""
 		for name := range remotes {
-			if strings.HasPrefix(upstream, name+"/") && len(name) > len(best) {
+			if len(name) > len(best) && len(upstream) > len(name) && upstream[len(name)] == '/' && strings.HasPrefix(upstream, name) {
 				best = name
 			}
 		}
@@ -190,33 +205,44 @@ func pickHostingRemote(remotes map[string]string, upstream string) (provider, we
 // parseStatusBranch extracts branch tracking metadata from
 // `git status --porcelain=v2 --branch -z`.
 func parseStatusBranch(output string) (tracking repoTracking, detached, unborn, hasUpstream, hasAB bool) {
-	for _, entry := range strings.Split(output, "\x00") {
+	rem := output
+	for len(rem) > 0 {
+		var entry string
+		if idx := strings.IndexByte(rem, 0); idx >= 0 {
+			entry, rem = rem[:idx], rem[idx+1:]
+		} else {
+			entry, rem = rem, ""
+		}
 		if !strings.HasPrefix(entry, "# ") {
 			if entry == "" {
 				continue
 			}
 			break
 		}
-		line := strings.TrimPrefix(entry, "# ")
+		line := entry[2:]
 		switch {
 		case strings.HasPrefix(line, "branch.oid "):
-			if strings.TrimPrefix(line, "branch.oid ") == "(initial)" {
+			if line[len("branch.oid "):] == "(initial)" {
 				unborn = true
 			}
 		case strings.HasPrefix(line, "branch.head "):
-			if strings.TrimPrefix(line, "branch.head ") == "(detached)" {
+			if line[len("branch.head "):] == "(detached)" {
 				detached = true
 			}
 		case strings.HasPrefix(line, "branch.upstream "):
 			hasUpstream = true
 		case strings.HasPrefix(line, "branch.ab "):
-			fields := strings.Fields(strings.TrimPrefix(line, "branch.ab "))
-			if len(fields) == 2 {
-				ahead, errA := strconv.Atoi(strings.TrimPrefix(fields[0], "+"))
-				behind, errB := strconv.Atoi(strings.TrimPrefix(fields[1], "-"))
-				if errA == nil && errB == nil {
-					tracking = repoTracking{Ahead: ahead, Behind: behind}
-					hasAB = true
+			ab := strings.TrimSpace(line[len("branch.ab "):])
+			aStr, bStr, ok := strings.Cut(ab, " ")
+			if ok {
+				bStr = strings.TrimSpace(bStr)
+				if strings.IndexByte(bStr, ' ') < 0 {
+					ahead, errA := strconv.Atoi(strings.TrimPrefix(aStr, "+"))
+					behind, errB := strconv.Atoi(strings.TrimPrefix(bStr, "-"))
+					if errA == nil && errB == nil {
+						tracking = repoTracking{Ahead: ahead, Behind: behind}
+						hasAB = true
+					}
 				}
 			}
 		}

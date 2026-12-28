@@ -50,19 +50,60 @@ type filePane struct {
 	// compares, which staging its lines picks from; text holds a browsed
 	// or conflicted file's contents and preview an image instead; note
 	// replaces them for a file that cannot be shown.
-	file           FileChange
-	before, after  []byte
-	text           *string
-	compared       bool
-	preview        *imagePreview
-	path           string
-	fileLoading    bool
-	note           string
-	fileGeneration uint64
+	file          FileChange
+	before, after []byte
+	// Cached string conversions of before/after and whitespace-aligned before,
+	// invalidated whenever before or after changes so unrelated view
+	// invalidations never re-copy large files or re-run ignoreWhitespaceBefore.
+	beforeStr        string
+	afterStr         string
+	beforeNoWSStr    string
+	diffStringsValid bool
+	beforeNoWSValid  bool
+	text             *string
+	compared         bool
+	preview          *imagePreview
+	path             string
+	fileLoading      bool
+	note             string
+	fileGeneration   uint64
 	// version counts the versions shown, so the diff follows a reread.
 	version int
 	// diffRef drives hunk navigation on the active diff view while mounted.
 	diffRef *diff.Ref
+}
+
+func (p *filePane) clearDiffCache() {
+	p.beforeStr = ""
+	p.afterStr = ""
+	p.beforeNoWSStr = ""
+	p.diffStringsValid = false
+	p.beforeNoWSValid = false
+}
+
+func (p *filePane) diffBeforeString(ignoreWS bool) string {
+	if ignoreWS {
+		if !p.beforeNoWSValid {
+			p.beforeNoWSStr = string(ignoreWhitespaceBefore(p.before, p.after))
+			p.beforeNoWSValid = true
+		}
+		return p.beforeNoWSStr
+	}
+	if !p.diffStringsValid {
+		p.beforeStr = string(p.before)
+		p.afterStr = string(p.after)
+		p.diffStringsValid = true
+	}
+	return p.beforeStr
+}
+
+func (p *filePane) diffAfterString() string {
+	if !p.diffStringsValid {
+		p.beforeStr = string(p.before)
+		p.afterStr = string(p.after)
+		p.diffStringsValid = true
+	}
+	return p.afterStr
 }
 
 // fileList is a tree of a pane's files. selection holds the rows of an
@@ -116,6 +157,7 @@ func (v *View) clearFiles(p *filePane, reason string) {
 	p.loading, p.loaded, p.err, p.changes = false, reason != "", reason, Changes{}
 	p.selected, p.text, p.compared, p.preview, p.path, p.fileLoading, p.note = "", nil, false, nil, "", false, ""
 	p.file, p.before, p.after = FileChange{}, nil, nil
+	p.clearDiffCache()
 	p.shown = nil
 	p.open = map[string]bool{}
 	v.arrangeFiles(p)
@@ -264,11 +306,13 @@ func (v *View) loadFile(p *filePane) {
 	if !found {
 		p.text, p.compared, p.preview, p.path, p.note, p.fileLoading = nil, false, nil, "", "", false
 		p.file, p.before, p.after = FileChange{}, nil, nil
+		p.clearDiffCache()
 		return
 	}
 	if fileKey(p.file) != fileKey(file) || p.path == "" {
 		p.text, p.compared, p.preview, p.path, p.note = nil, false, nil, file.Path, ""
 		p.before, p.after = nil, nil
+		p.clearDiffCache()
 	}
 	p.file = file
 	generation, changes, browse := p.fileGeneration, p.changes, p.browse
@@ -298,6 +342,7 @@ func (v *View) loadFile(p *filePane) {
 			if file.Status == 'U' {
 				p.preview, p.compared, p.before = nil, false, nil
 				p.after = after
+				p.clearDiffCache()
 				if err != nil {
 					p.note, p.text = err.Error(), nil
 					return
@@ -315,6 +360,7 @@ func (v *View) loadFile(p *filePane) {
 				note = err.Error()
 			case preview != nil:
 				p.text, p.compared, p.preview, p.note = nil, false, preview, ""
+				p.clearDiffCache()
 				return
 			case len(before) > maxDiffBytes || len(after) > maxDiffBytes:
 				note = v.text("file_too_large")
@@ -324,14 +370,17 @@ func (v *View) loadFile(p *filePane) {
 			p.note, p.preview = note, nil
 			if note != "" {
 				p.text, p.compared = nil, false
+				p.clearDiffCache()
 				return
 			}
 			if browse {
 				text := string(after)
 				p.text, p.compared = &text, false
+				p.clearDiffCache()
 				return
 			}
 			p.before, p.after, p.text, p.compared = before, after, nil, true
+			p.clearDiffCache()
 		})
 	}()
 }
@@ -531,9 +580,23 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 		}
 		return &changeNode{}
 	}
-	look := core.NewMemo(cx, func() string {
+	type fileRowLook struct {
+		name           string
+		isDir          bool
+		status         byte
+		added, deleted int
+		oldPath        string
+	}
+	look := core.NewMemo(cx, func() fileRowLook {
 		n := node()
-		return fmt.Sprint(n.name, "\x00", n.children != nil, "\x00", n.file.Status, n.file.Added, ",", n.file.Deleted, "\x00", n.file.OldPath)
+		return fileRowLook{
+			name:    n.name,
+			isDir:   n.children != nil,
+			status:  n.file.Status,
+			added:   n.file.Added,
+			deleted: n.file.Deleted,
+			oldPath: n.file.OldPath,
+		}
 	})
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		look.Get()
@@ -568,41 +631,49 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 // fileContent names the selected file above its diff or contents, or says
 // why it cannot show one.
 func (v *View) fileContent(cx *core.Scope, p *filePane) core.Node {
-	state := core.NewMemo(cx, func() string {
+	type contentState struct {
+		kind    uint8 // 0=empty, 1=diff, 2=text, 3=preview, 4=note, 5=loading, 6=choose
+		area    Area
+		path    string
+		flag    bool
+		version int
+		note    string
+	}
+	state := core.NewMemo(cx, func() contentState {
 		v.track()
 		switch {
 		case p.compared:
-			return fmt.Sprint("diff:", fileKey(p.file))
+			return contentState{kind: 1, area: p.file.Area, path: p.file.Path}
 		case p.text != nil:
-			return fmt.Sprint("text:", fileKey(p.file), p.file.Status == 'U')
+			return contentState{kind: 2, area: p.file.Area, path: p.file.Path, flag: p.file.Status == 'U'}
 		case p.preview != nil:
-			return fmt.Sprint("preview:", fileKey(p.file), p.version, v.state.ImageDiffSwipe)
+			return contentState{kind: 3, area: p.file.Area, path: p.file.Path, version: p.version, flag: v.state.ImageDiffSwipe}
 		case p.note != "":
-			return "note:" + p.note
+			return contentState{kind: 4, note: p.note}
 		case p.fileLoading || p.loading && !p.loaded:
-			return "loading"
+			return contentState{kind: 5}
 		case p.loaded && p.err == "" && len(p.changes.Files) > 0:
-			return "choose"
+			return contentState{kind: 6}
 		}
-		return ""
+		return contentState{}
 	})
 	header := core.Show{When: func() bool { v.track(); return p.path != "" }, Then: func(cx *core.Scope) core.Node { return v.fileHeader(cx, p) }}
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		s := state.Get()
 		var node core.Node
 		cx.Untrack(func() {
-			switch {
-			case strings.HasPrefix(s, "diff:"):
+			switch s.kind {
+			case 1:
 				node = v.diffView(cx, p)
-			case strings.HasPrefix(s, "text:"):
+			case 2:
 				node = v.textView(cx, p)
-			case strings.HasPrefix(s, "preview:"):
+			case 3:
 				node = v.imageComparison(cx, p.preview, !p.browse)
-			case strings.HasPrefix(s, "note:"):
+			case 4:
 				node = centered(muted(cx, p.note, 13))
-			case s == "loading":
+			case 5:
 				node = centered(spinner(24))
-			case s == "choose":
+			case 6:
 				message := v.text("choose_changed_file")
 				if p.browse {
 					message = v.text("choose_file")
@@ -631,17 +702,24 @@ func (v *View) diffView(cx *core.Scope, p *filePane) core.Node {
 	cx.OnKeyWith("mod+down", core.KeyOptions{When: core.KeyNotEditing}, func() {
 		ref.NextHunk()
 	})
+	// Memoize unified mode and cached diff strings so unrelated View
+	// invalidations do not propagate into uidiff.View's StylesFunc or texts
+	// memo (which would otherwise re-run ignoreWhitespaceBefore and rebuild
+	// syntax-highlighted diff spans).
+	unified := core.NewMemo(cx, func() bool { v.track(); return !v.state.DiffSideBySide })
+	oldVal := core.NewMemo(cx, func() string {
+		v.track()
+		return p.diffBeforeString(v.state.DiffIgnoreWhitespace)
+	})
+	newVal := core.NewMemo(cx, func() string {
+		v.track()
+		return p.diffAfterString()
+	})
 	view := uidiff.View{Ref: ref, Selectable: true, TestID: "diff", Language: p.file.Path,
-		UnifiedFunc: func() bool { v.track(); return !v.state.DiffSideBySide },
-		OldValue: func() string {
-			v.track()
-			if v.state.DiffIgnoreWhitespace {
-				return string(ignoreWhitespaceBefore(p.before, p.after))
-			}
-			return string(p.before)
-		},
-		NewValue: func() string { v.track(); return string(p.after) },
-		Style:    ui.FillRest}
+		UnifiedFunc: unified.Get,
+		OldValue:    oldVal.Get,
+		NewValue:    newVal.Get,
+		Style:       ui.FillRest}
 	if p.file.Area != AreaAll {
 		view.RenderRegionActions = func(cx *core.Scope, r diff.Region) core.Node { return v.regionActions(cx, p, r) }
 	}

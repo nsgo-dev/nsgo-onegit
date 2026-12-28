@@ -424,7 +424,7 @@ func remoteIcon(github map[string]bool, remote string) func() *core.SVG {
 func refRemote(github map[string]bool, ref string) string {
 	remote := ""
 	for name := range github {
-		if len(name) > len(remote) && strings.HasPrefix(ref, name+"/") {
+		if len(name) > len(remote) && len(ref) > len(name) && ref[len(name)] == '/' && strings.HasPrefix(ref, name) {
 			remote = name
 		}
 	}

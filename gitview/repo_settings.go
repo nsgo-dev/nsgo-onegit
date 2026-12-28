@@ -1,8 +1,6 @@
 package gitview
 
 import (
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -52,17 +50,51 @@ func (g Git) SetLocalUserConfig(path, name, email string) error {
 	return setOrUnset("user.email", email)
 }
 
+// ensureHostingCache resolves and caches the repository's default hosting repo
+// and built-in issue rules, refreshing automatically if remoteURLs or
+// tracking.Upstream changed.
+func (v *View) ensureHostingCache() {
+	r := &v.repo
+	if r.hostingCached && r.hostingUpstream == v.tracking.Upstream && r.hostingRemoteCnt == len(r.remoteURLs) &&
+		(r.hostingRemoteName == "" || r.remoteURLs[r.hostingRemoteName] == r.hostingRemoteURL) {
+		return
+	}
+	remote := refRemote(r.github, v.tracking.Upstream)
+	if remote == "" {
+		if _, ok := r.remoteURLs["origin"]; ok {
+			remote = "origin"
+		} else if len(r.remoteURLs) == 1 {
+			for name := range r.remoteURLs {
+				remote = name
+			}
+		}
+	}
+	rawURL := r.remoteURLs[remote]
+	r.hostingCached = true
+	r.hostingUpstream = v.tracking.Upstream
+	r.hostingRemoteCnt = len(r.remoteURLs)
+	r.hostingRemoteName = remote
+	r.hostingRemoteURL = rawURL
+	if rawURL == "" {
+		r.hostingRepo = hosting.RepoRef{}
+		r.hostingRepoOK = false
+		r.hostingRules = nil
+		return
+	}
+	repo, ok := hosting.ParseRemoteURL(rawURL)
+	r.hostingRepo = repo
+	r.hostingRepoOK = ok
+	if ok {
+		r.hostingRules = hosting.DefaultIssueRules(repo)
+	} else {
+		r.hostingRules = nil
+	}
+}
+
 // defaultHostingRepo parses the tracked or default remote URL into a hosting.RepoRef.
 func (v *View) defaultHostingRepo() (hosting.RepoRef, bool) {
-	remote := refRemote(v.repo.github, v.tracking.Upstream)
-	if remote == "" {
-		remote = (Remotes{Names: slices.Sorted(maps.Keys(v.repo.remoteURLs))}).DefaultRemote()
-	}
-	url := v.repo.remoteURLs[remote]
-	if url == "" {
-		return hosting.RepoRef{}, false
-	}
-	return hosting.ParseRemoteURL(url)
+	v.ensureHostingCache()
+	return v.repo.hostingRepo, v.repo.hostingRepoOK
 }
 
 // effectiveIssueRules returns the repository's configured issue tracker rules,
@@ -74,10 +106,8 @@ func (v *View) effectiveIssueRules() []hosting.IssueRule {
 			return rules
 		}
 	}
-	if repo, ok := v.defaultHostingRepo(); ok {
-		return hosting.DefaultIssueRules(repo)
-	}
-	return nil
+	v.ensureHostingCache()
+	return v.repo.hostingRules
 }
 
 // openURL opens rawURL through Options.OpenURL when provided, else Scope.OpenURL.

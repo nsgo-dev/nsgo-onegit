@@ -267,14 +267,15 @@ type View struct {
 	git     Git
 	avatars *avatarCache
 	state   State
-	// rev counts the changes the view shows and edits the changes its
-	// dialogs' fields make, while the view is built; cx is where it is.
+	// rev counts the changes the view shows, selectionRev counts commit
+	// selection changes, and edits the changes its dialogs' fields make,
+	// while the view is built; cx is where it is.
 	// dialogsHost counts mounted Dialogs() nodes, mirrored to dialogsMounted
 	// so Node omits its inline copy while the host mounts Dialogs externally.
-	rev, edits     *core.Signal[int]
-	dialogsMounted *core.Signal[int]
-	dialogsHost    int
-	cx             *core.Scope
+	rev, selectionRev, edits *core.Signal[int]
+	dialogsMounted           *core.Signal[int]
+	dialogsHost              int
+	cx                       *core.Scope
 	// path is the worktree shown.
 	path    string
 	section section
@@ -412,14 +413,25 @@ type repositoryState struct {
 	checkouts       []Checkout
 	// remoteURLs maps each remote to its fetch URL, and github to whether it
 	// is hosted on GitHub.
-	remoteURLs  map[string]string
-	github      map[string]bool
-	operation   Operation
-	submodules  []Submodule
-	bisect      BisectState
-	gitFlowCfg  gitflow.Config
-	gitFlowInit bool
-	usesLFS     bool
+	remoteURLs map[string]string
+	github     map[string]bool
+	// Cached default hosting repo and default issue rules for remoteURLs +
+	// tracking.Upstream to avoid sorting remote keys and reparsing remote URLs
+	// on every view invalidation.
+	hostingCached     bool
+	hostingUpstream   string
+	hostingRemoteCnt  int
+	hostingRemoteName string
+	hostingRemoteURL  string
+	hostingRepo       hosting.RepoRef
+	hostingRepoOK     bool
+	hostingRules      []hosting.IssueRule
+	operation         Operation
+	submodules        []Submodule
+	bisect            BisectState
+	gitFlowCfg        gitflow.Config
+	gitFlowInit       bool
+	usesLFS           bool
 }
 
 // New creates a view showing nothing until SetPath.
@@ -933,6 +945,7 @@ func (v *View) loadRepository() {
 			}
 			v.repo.err, v.repo.refs, v.repo.refTrees, v.repo.checkouts, v.repo.stashes = "", refs, trees, checkouts, stashes
 			v.repo.remoteURLs, v.repo.github = remoteURLs, github
+			v.repo.hostingCached = false
 			v.repo.operation = operation
 			v.repo.submodules = submodules
 			v.repo.bisect = bisect
@@ -1092,24 +1105,34 @@ func (e errorText) Error() string { return string(e) }
 // which together decide the history.
 func refsSignature(refs Refs, checkouts []Checkout, reflog bool, filters []string) string {
 	var b strings.Builder
+	est := 16 + len(checkouts)*42 + (len(refs.Branches)+len(refs.Remotes)+len(refs.Tags))*76
+	for _, f := range filters {
+		est += len(f) + 1
+	}
+	b.Grow(est)
 	if reflog {
 		b.WriteString("reflog\n")
 	}
 	if len(filters) > 0 {
 		b.WriteString("filter:")
 		for _, f := range filters {
-			b.WriteString(f + "\x00")
+			b.WriteString(f)
+			b.WriteByte(0)
 		}
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
-	for _, list := range [][]Ref{refs.Branches, refs.Remotes, refs.Tags} {
-		for _, r := range list {
-			b.WriteString(r.Name + " " + r.Hash + "\n")
+	for _, list := range [3][]Ref{refs.Branches, refs.Remotes, refs.Tags} {
+		for i := range list {
+			b.WriteString(list[i].Name)
+			b.WriteByte(' ')
+			b.WriteString(list[i].Hash)
+			b.WriteByte('\n')
 		}
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
-	for _, c := range checkouts {
-		b.WriteString(c.Head + "\n")
+	for i := range checkouts {
+		b.WriteString(checkouts[i].Head)
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -1122,11 +1145,11 @@ func (v *View) Bind(cx *core.Scope) {
 		return
 	}
 	v.cx = cx
-	v.rev, v.edits = core.NewSignal(cx, 0), core.NewSignal(cx, 0)
+	v.rev, v.selectionRev, v.edits = core.NewSignal(cx, 0), core.NewSignal(cx, 0), core.NewSignal(cx, 0)
 	v.dialogsMounted = core.NewSignal(cx, v.dialogsHost)
 	cx.Cleanup(func() {
 		if v.cx == cx {
-			v.rev, v.edits, v.dialogsMounted, v.cx = nil, nil, nil, nil
+			v.rev, v.selectionRev, v.edits, v.dialogsMounted, v.cx = nil, nil, nil, nil, nil
 		}
 	})
 }

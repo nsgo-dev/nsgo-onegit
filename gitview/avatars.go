@@ -485,6 +485,9 @@ func avatarSourceURI(email string, data []byte) string {
 // avatarView is a commit author's avatar, size wide, or their initials
 // until it is read or when there is none.
 func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) core.Node {
+	if v.avatars == nil {
+		return ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: core.NoShrink}}
+	}
 	var key string
 	if strings.TrimSpace(email) != "" {
 		key = avatarHash(email)

@@ -10,41 +10,92 @@ import (
 // whitespace is ignored, so a diff between the returned bytes and after
 // hides whitespace-only changes while keeping exact 1:1 line numbers.
 func ignoreWhitespaceBefore(before, after []byte) []byte {
-	if len(before) == 0 || len(after) == 0 {
+	if len(before) == 0 || len(after) == 0 || bytes.Equal(before, after) {
 		return before
 	}
 	rawA, rawB := bytes.Split(before, []byte("\n")), bytes.Split(after, []byte("\n"))
-	normA, normB := make([][]byte, len(rawA)), make([][]byte, len(rawB))
-	normBuf := make([]byte, 0, len(before)+len(after))
-	for i, l := range rawA {
+	prefix := 0
+	for prefix < len(rawA) && prefix < len(rawB) && bytes.Equal(rawA[prefix], rawB[prefix]) {
+		prefix++
+	}
+	remA, remB := rawA[prefix:], rawB[prefix:]
+	suffix := 0
+	for suffix < len(remA) && suffix < len(remB) && bytes.Equal(remA[len(remA)-1-suffix], remB[len(remB)-1-suffix]) {
+		suffix++
+	}
+	midA := remA[:len(remA)-suffix]
+	midB := remB[:len(remB)-suffix]
+	if len(midA) == 0 || len(midB) == 0 {
+		return before
+	}
+	// Strip whitespace only for the differing middle lines.
+	midBytes := 0
+	for _, l := range midA {
+		midBytes += len(l)
+	}
+	for _, l := range midB {
+		midBytes += len(l)
+	}
+	normA, normB := make([][]byte, len(midA)), make([][]byte, len(midB))
+	normBuf := make([]byte, 0, midBytes)
+	for i, l := range midA {
 		normA[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
-	for i, l := range rawB {
+	for i, l := range midB {
 		normB[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
-	out := make([][]byte, len(rawA))
-	copy(out, rawA)
 	atA, atB := 0, 0
+	changed := false
 	for _, h := range lineHunks(normA, normB) {
 		for atA < h.OldStart && atB < h.NewStart {
-			out[atA] = rawB[atB]
+			if !bytes.Equal(midA[atA], midB[atB]) {
+				midA[atA] = midB[atB]
+				changed = true
+			}
 			atA++
 			atB++
 		}
 		atA, atB = h.OldEnd, h.NewEnd
 	}
-	for atA < len(rawA) && atB < len(rawB) {
-		out[atA] = rawB[atB]
+	for atA < len(midA) && atB < len(midB) {
+		if !bytes.Equal(midA[atA], midB[atB]) {
+			midA[atA] = midB[atB]
+			changed = true
+		}
 		atA++
 		atB++
 	}
-	return bytes.Join(out, []byte("\n"))
+	if !changed {
+		return before
+	}
+	return joinLines(rawA)
+}
+
+func joinLines(lines [][]byte) []byte {
+	if len(lines) == 0 {
+		return nil
+	}
+	total := len(lines) - 1
+	for _, l := range lines {
+		total += len(l)
+	}
+	out := make([]byte, total)
+	pos := 0
+	for i, l := range lines {
+		if i > 0 {
+			out[pos] = '\n'
+			pos++
+		}
+		pos += copy(out[pos:], l)
+	}
+	return out
 }
 
 // appendStrippedWhitespace appends line with all Unicode whitespace removed
 // into dst and returns the stripped slice along with the updated buffer.
 func appendStrippedWhitespace(dst, line []byte) ([]byte, []byte) {
 	start := len(dst)
+	runStart := 0
 	for i := 0; i < len(line); i++ {
 		b := line[i]
 		if b >= utf8.RuneSelf {
@@ -52,9 +103,15 @@ func appendStrippedWhitespace(dst, line []byte) ([]byte, []byte) {
 			dst = append(dst[:start], stripped...)
 			return dst[start:], dst
 		}
-		if b != ' ' && b != '\t' && b != '\r' && b != '\n' && b != '\v' && b != '\f' {
-			dst = append(dst, b)
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f' {
+			if i > runStart {
+				dst = append(dst, line[runStart:i]...)
+			}
+			runStart = i + 1
 		}
+	}
+	if runStart < len(line) {
+		dst = append(dst, line[runStart:]...)
 	}
 	return dst[start:], dst
 }
@@ -95,8 +152,43 @@ func stripWhitespaceUnicode(line []byte) []byte {
 // lineStats counts the lines a shortest edit from before to after adds and
 // deletes, splitting both on \n as Git's line counts do.
 func lineStats(before, after []byte) (added, deleted int) {
-	a, b := splitLines(before), splitLines(after)
-	// Lines both ends share take no part in the edit.
+	if len(before) == 0 {
+		return countSplitLines(after), 0
+	}
+	if len(after) == 0 {
+		return 0, countSplitLines(before)
+	}
+	b1 := bytes.TrimSuffix(before, []byte("\n"))
+	b2 := bytes.TrimSuffix(after, []byte("\n"))
+	if bytes.Equal(b1, b2) {
+		return 0, 0
+	}
+	// Trim identical full lines at the start and end before allocating line slices.
+	minLen := min(len(b1), len(b2))
+	diffPos := 0
+	for diffPos < minLen && b1[diffPos] == b2[diffPos] {
+		diffPos++
+	}
+	if diffPos > 0 {
+		if nl := bytes.LastIndexByte(b1[:diffPos], '\n'); nl >= 0 {
+			b1 = b1[nl+1:]
+			b2 = b2[nl+1:]
+		}
+	}
+	minLen = min(len(b1), len(b2))
+	suf := 0
+	for suf < minLen && b1[len(b1)-1-suf] == b2[len(b2)-1-suf] {
+		suf++
+	}
+	if suf > 0 {
+		tail := b1[len(b1)-suf:]
+		if nl := bytes.IndexByte(tail, '\n'); nl >= 0 {
+			cut := suf - nl
+			b1 = b1[:len(b1)-cut]
+			b2 = b2[:len(b2)-cut]
+		}
+	}
+	a, b := bytes.Split(b1, []byte("\n")), bytes.Split(b2, []byte("\n"))
 	for len(a) > 0 && len(b) > 0 && bytes.Equal(a[0], b[0]) {
 		a, b = a[1:], b[1:]
 	}
@@ -109,11 +201,27 @@ func lineStats(before, after []byte) (added, deleted int) {
 	return added, d - added
 }
 
+func countSplitLines(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	trimmed := bytes.TrimSuffix(data, []byte("\n"))
+	return bytes.Count(trimmed, []byte("\n")) + 1
+}
+
 func splitLines(data []byte) [][]byte {
 	if len(data) == 0 {
 		return nil
 	}
 	return bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+}
+
+func growMyersV32(v []int32, oldOff, newOff, d int) []int32 {
+	nv := make([]int32, 2*newOff+1)
+	if d > 0 {
+		copy(nv[newOff-d:newOff+d+1], v[oldOff-d:oldOff+d+1])
+	}
+	return nv
 }
 
 // editDistance is the fewest lines deleted from a and added to b that turn
@@ -123,27 +231,33 @@ func editDistance(a, b [][]byte) int {
 	if n == 0 || m == 0 {
 		return n + m
 	}
-	offset := n + m
-	v := make([]int, 2*offset+2)
-	for d := 0; d <= n+m; d++ {
+	maxD := n + m
+	off := min(maxD+1, 64)
+	v := make([]int32, 2*off+1)
+	for d := 0; d <= maxD; d++ {
+		if d+1 >= off {
+			newOff := min(maxD+1, off*2)
+			v = growMyersV32(v, off, newOff, d)
+			off = newOff
+		}
 		for k := -d; k <= d; k += 2 {
 			var x int
-			if k == -d || k != d && v[offset+k-1] < v[offset+k+1] {
-				x = v[offset+k+1]
+			if k == -d || k != d && v[off+k-1] < v[off+k+1] {
+				x = int(v[off+k+1])
 			} else {
-				x = v[offset+k-1] + 1
+				x = int(v[off+k-1]) + 1
 			}
 			y := x - k
 			for x < n && y < m && bytes.Equal(a[x], b[y]) {
 				x, y = x+1, y+1
 			}
-			v[offset+k] = x
+			v[off+k] = int32(x)
 			if x >= n && y >= m {
 				return d
 			}
 		}
 	}
-	return n + m
+	return maxD
 }
 
 // lineHunk is a run of changed lines: lines OldStart to OldEnd of the old
@@ -155,7 +269,8 @@ type lineHunk struct{ OldStart, OldEnd, NewStart, NewEnd int }
 const maxEditLines = 20000
 
 // lineHunks lists the runs of lines a shortest edit from a to b changes, by
-// Myers' algorithm.
+// Myers' algorithm, packing only active same-parity diagonals into int32
+// trace storage with lazily sized frontier arrays.
 func lineHunks(a, b [][]byte) []lineHunk {
 	origN, origM := len(a), len(b)
 	prefix := 0
@@ -177,31 +292,40 @@ func lineHunks(a, b [][]byte) []lineHunk {
 		return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
 	}
 	maxD := min(n+m, maxEditLines)
-	offset := maxD + 1
-	v := make([]int, 2*offset+1)
-	// Store only the active slice v[offset-d : offset+d+1] (length 2*d+1) for
-	// each step d in a single flat buffer, starting at index d*d.
+	off := min(maxD+1, 64)
+	v := make([]int32, 2*off+1)
+	// Store only the d active diagonals from step d-1 (k = -(d-1), ..., d-1
+	// step 2) in a flat int32 buffer starting at index (d-1)*d/2.
 	initD := min(maxD+1, 64)
-	trace := make([]int, 0, initD*initD)
+	trace := make([]int32, 0, initD*(initD+1)/2)
 	d := 0
 search:
 	for ; d <= n+m; d++ {
 		if d > maxEditLines {
 			return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
 		}
-		trace = append(trace, v[offset-d:offset+d+1]...)
+		if d+1 >= off {
+			newOff := min(maxD+1, off*2)
+			v = growMyersV32(v, off, newOff, d)
+			off = newOff
+		}
+		if d > 0 {
+			for k := -(d - 1); k <= d-1; k += 2 {
+				trace = append(trace, v[off+k])
+			}
+		}
 		for k := -d; k <= d; k += 2 {
 			var x int
-			if k == -d || k != d && v[offset+k-1] < v[offset+k+1] {
-				x = v[offset+k+1]
+			if k == -d || k != d && v[off+k-1] < v[off+k+1] {
+				x = int(v[off+k+1])
 			} else {
-				x = v[offset+k-1] + 1
+				x = int(v[off+k-1]) + 1
 			}
 			y := x - k
 			for x < n && y < m && bytes.Equal(a[x], b[y]) {
 				x, y = x+1, y+1
 			}
-			v[offset+k] = x
+			v[off+k] = int32(x)
 			if x >= n && y >= m {
 				break search
 			}
@@ -211,15 +335,25 @@ search:
 	deleted, added := make([]bool, n), make([]bool, m)
 	x, y := n, m
 	for ; d > 0; d-- {
-		prev := trace[d*d : (d+1)*(d+1)]
+		prev := trace[(d-1)*d/2 : d*(d+1)/2]
 		k := x - y
-		var pk int
-		if k == -d || k != d && prev[d+k-1] < prev[d+k+1] {
+		var pk, px int
+		if k == -d {
 			pk = k + 1
-		} else {
+			px = int(prev[0])
+		} else if k == d {
 			pk = k - 1
+			px = int(prev[d-1])
+		} else {
+			leftIdx := (k + d - 2) / 2
+			if prev[leftIdx] < prev[leftIdx+1] {
+				pk = k + 1
+				px = int(prev[leftIdx+1])
+			} else {
+				pk = k - 1
+				px = int(prev[leftIdx])
+			}
 		}
-		px := prev[d+pk]
 		py := px - pk
 		for x > px && y > py {
 			x, y = x-1, y-1

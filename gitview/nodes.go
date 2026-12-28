@@ -15,6 +15,16 @@ func (v *View) track() {
 	}
 }
 
+// trackSelection subscribes the binding reading it to both view changes and
+// commit selection changes, without waking unrelated view bindings when only
+// the selected commit changes.
+func (v *View) trackSelection() {
+	v.track()
+	if v.selectionRev != nil {
+		v.selectionRev.Get()
+	}
+}
+
 // watch subscribes the binding reading it to the view's changes and to
 // what its dialogs' fields hold.
 func (v *View) watch() {
@@ -29,6 +39,16 @@ func (v *View) watch() {
 func (v *View) invalidate() {
 	if v.rev != nil {
 		v.rev.Update(func(n int) int { return n + 1 })
+	}
+	if v.opts.Invalidate != nil {
+		v.opts.Invalidate()
+	}
+}
+
+// invalidateSelection notifies bindings that follow commit selection alone.
+func (v *View) invalidateSelection() {
+	if v.selectionRev != nil {
+		v.selectionRev.Update(func(n int) int { return n + 1 })
 	}
 	if v.opts.Invalidate != nil {
 		v.opts.Invalidate()
