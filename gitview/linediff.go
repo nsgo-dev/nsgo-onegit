@@ -13,43 +13,77 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	if len(before) == 0 || len(after) == 0 || bytes.Equal(before, after) {
 		return before
 	}
-	rawA, rawB := bytes.Split(before, []byte("\n")), bytes.Split(after, []byte("\n"))
-	prefix := 0
-	for prefix < len(rawA) && prefix < len(rawB) && bytes.Equal(rawA[prefix], rawB[prefix]) {
-		prefix++
+	// Trim identical full lines at the start and end before splitting.
+	minLen := min(len(before), len(after))
+	diffPos := 0
+	for diffPos < minLen && before[diffPos] == after[diffPos] {
+		diffPos++
 	}
-	remA, remB := rawA[prefix:], rawB[prefix:]
-	suffix := 0
-	for suffix < len(remA) && suffix < len(remB) && bytes.Equal(remA[len(remA)-1-suffix], remB[len(remB)-1-suffix]) {
-		suffix++
+	prefixBytes := 0
+	if diffPos > 0 {
+		if nl := bytes.LastIndexByte(before[:diffPos], '\n'); nl >= 0 {
+			prefixBytes = nl + 1
+		}
 	}
-	midA := remA[:len(remA)-suffix]
-	midB := remB[:len(remB)-suffix]
-	if len(midA) == 0 || len(midB) == 0 {
+	remBefore := before[prefixBytes:]
+	remAfter := after[prefixBytes:]
+	minLen = min(len(remBefore), len(remAfter))
+	suf := 0
+	for suf < minLen && remBefore[len(remBefore)-1-suf] == remAfter[len(remAfter)-1-suf] {
+		suf++
+	}
+	suffixStartA := len(remBefore)
+	suffixStartB := len(remAfter)
+	if suf > 0 {
+		tail := remBefore[len(remBefore)-suf:]
+		if nl := bytes.IndexByte(tail, '\n'); nl >= 0 {
+			keep := suf - nl // includes the leading '\n' before identical suffix lines
+			suffixStartA = len(remBefore) - keep
+			suffixStartB = len(remAfter) - keep
+		}
+	}
+	midBefore := remBefore[:suffixStartA]
+	midAfter := remAfter[:suffixStartB]
+	midA := bytes.Split(midBefore, []byte("\n"))
+	midB := bytes.Split(midAfter, []byte("\n"))
+	// Trim any remaining equal boundary lines (e.g., when a single line had no leading '\n').
+	leadEq := 0
+	for leadEq < len(midA) && leadEq < len(midB) && bytes.Equal(midA[leadEq], midB[leadEq]) {
+		leadEq++
+	}
+	tailEq := 0
+	for tailEq < len(midA)-leadEq && tailEq < len(midB)-leadEq &&
+		bytes.Equal(midA[len(midA)-1-tailEq], midB[len(midB)-1-tailEq]) {
+		tailEq++
+	}
+	workA := midA[leadEq : len(midA)-tailEq]
+	workB := midB[leadEq : len(midB)-tailEq]
+	if len(workA) == 0 || len(workB) == 0 {
 		return before
 	}
-	// Strip whitespace only for the differing middle lines.
+	// Strip whitespace into a single pre-sized buffer without per-token append calls.
 	midBytes := 0
-	for _, l := range midA {
+	for _, l := range workA {
 		midBytes += len(l)
 	}
-	for _, l := range midB {
+	for _, l := range workB {
 		midBytes += len(l)
 	}
-	normA, normB := make([][]byte, len(midA)), make([][]byte, len(midB))
+	norm := make([][]byte, len(workA)+len(workB))
+	normA, normB := norm[:len(workA)], norm[len(workA):]
 	normBuf := make([]byte, 0, midBytes)
-	for i, l := range midA {
+	for i, l := range workA {
 		normA[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
-	for i, l := range midB {
+	for i, l := range workB {
 		normB[i], normBuf = appendStrippedWhitespace(normBuf, l)
 	}
 	atA, atB := 0, 0
 	changed := false
 	for _, h := range lineHunks(normA, normB) {
 		for atA < h.OldStart && atB < h.NewStart {
-			if !bytes.Equal(midA[atA], midB[atB]) {
-				midA[atA] = midB[atB]
+			if !bytes.Equal(workA[atA], workB[atB]) {
+				workA[atA] = workB[atB]
 				changed = true
 			}
 			atA++
@@ -57,9 +91,9 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 		}
 		atA, atB = h.OldEnd, h.NewEnd
 	}
-	for atA < len(midA) && atB < len(midB) {
-		if !bytes.Equal(midA[atA], midB[atB]) {
-			midA[atA] = midB[atB]
+	for atA < len(workA) && atB < len(workB) {
+		if !bytes.Equal(workA[atA], workB[atB]) {
+			workA[atA] = workB[atB]
 			changed = true
 		}
 		atA++
@@ -68,7 +102,30 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	if !changed {
 		return before
 	}
-	return joinLines(rawA)
+	// Reassemble prefix + modified middle lines + suffix in a single allocation.
+	total := prefixBytes + (len(remBefore) - suffixStartA)
+	if len(midA) > 0 {
+		total += len(midA) - 1
+		for _, l := range midA {
+			total += len(l)
+		}
+	}
+	out := make([]byte, total)
+	off := 0
+	if prefixBytes > 0 {
+		off += copy(out[off:], before[:prefixBytes])
+	}
+	for i, l := range midA {
+		if i > 0 {
+			out[off] = '\n'
+			off++
+		}
+		off += copy(out[off:], l)
+	}
+	if suffixStartA < len(remBefore) {
+		copy(out[off:], remBefore[suffixStartA:])
+	}
+	return out
 }
 
 func joinLines(lines [][]byte) []byte {
@@ -233,7 +290,8 @@ func editDistance(a, b [][]byte) int {
 	}
 	maxD := n + m
 	off := min(maxD+1, 64)
-	v := make([]int32, 2*off+1)
+	var vStack [129]int32
+	v := vStack[:2*off+1]
 	for d := 0; d <= maxD; d++ {
 		if d+1 >= off {
 			newOff := min(maxD+1, off*2)
@@ -293,7 +351,8 @@ func lineHunks(a, b [][]byte) []lineHunk {
 	}
 	maxD := min(n+m, maxEditLines)
 	off := min(maxD+1, 64)
-	v := make([]int32, 2*off+1)
+	var vStack [129]int32
+	v := vStack[:2*off+1]
 	// Store only the d active diagonals from step d-1 (k = -(d-1), ..., d-1
 	// step 2) in a flat int32 buffer starting at index (d-1)*d/2.
 	initD := min(maxD+1, 64)
@@ -332,7 +391,8 @@ search:
 		}
 	}
 	// Walk the trace back, marking the lines each step deletes or adds.
-	deleted, added := make([]bool, n), make([]bool, m)
+	marks := make([]bool, n+m)
+	deleted, added := marks[:n], marks[n:]
 	x, y := n, m
 	for ; d > 0; d-- {
 		prev := trace[(d-1)*d/2 : d*(d+1)/2]

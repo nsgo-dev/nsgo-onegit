@@ -202,12 +202,15 @@ func (t changeTree) compact(keys []string) []string {
 		if n.children == nil {
 			continue
 		}
-		for len(n.children) == 1 && t.nodes[n.children[0]].children != nil {
-			child := n.children[0]
-			c := t.nodes[child]
-			delete(t.nodes, key)
-			c.name = n.name + "/" + c.name
-			key, n = child, c
+		if len(n.children) == 1 && t.nodes[n.children[0]].children != nil {
+			startOff := len(key) - 1 - len(n.name)
+			for len(n.children) == 1 && t.nodes[n.children[0]].children != nil {
+				child := n.children[0]
+				c := t.nodes[child]
+				delete(t.nodes, key)
+				key, n = child, c
+			}
+			n.name = key[startOff : len(key)-1]
 		}
 		keys[i] = key
 		n.children = t.compact(n.children)

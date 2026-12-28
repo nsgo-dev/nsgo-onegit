@@ -260,9 +260,19 @@ func (g Git) HeadAncestors(path string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	ancestors := map[string]bool{}
-	for hash := range strings.FieldsSeq(string(out)) {
-		ancestors[hash] = true
+	s := string(out)
+	ancestors := make(map[string]bool, bytes.Count(out, []byte{'\n'})+1)
+	for len(s) > 0 {
+		var line string
+		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+			line, s = s[:idx], s[idx+1:]
+		} else {
+			line, s = s, ""
+		}
+		line = trimSpaceStringFast(line)
+		if line != "" {
+			ancestors[line] = true
+		}
 	}
 	return ancestors, nil
 }
@@ -374,6 +384,17 @@ func parseRFC3339Fast(s string) (time.Time, error) {
 	return time.Unix(unixSec, 0).In(loc), nil
 }
 
+func trimSpaceStringFast(s string) string {
+	n := len(s)
+	if n == 0 {
+		return s
+	}
+	if s[0] > ' ' && s[0] < 0x80 && s[n-1] > ' ' && s[n-1] < 0x80 {
+		return s
+	}
+	return strings.TrimSpace(s)
+}
+
 func parseCommits(out string) []Commit {
 	if out == "" {
 		return nil
@@ -471,7 +492,7 @@ func parseCommits(out string) []Commit {
 			Author: fields[4], AuthorEmail: fields[5], AuthorDate: authored,
 			Committer: fields[7], CommitterEmail: fields[8], CommitDate: committed,
 			CoAuthors: coAuthors,
-			Subject:   fields[11], Body: strings.TrimSpace(record),
+			Subject:   fields[11], Body: trimSpaceStringFast(record),
 		})
 	}
 	return commits
@@ -1044,6 +1065,16 @@ func (g Git) diffFiles(top string, diff ...string) ([]FileChange, error) {
 	return files, g.countLines(top, files, diff)
 }
 
+func nextNulFieldBytes(b []byte) (field, rest []byte, ok bool) {
+	if len(b) == 0 {
+		return nil, nil, false
+	}
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return b[:i], b[i+1:], true
+	}
+	return b, nil, true
+}
+
 // countLines fills in the changed lines of files, as the diff command reports.
 func (g Git) countLines(top string, files []FileChange, diff []string) error {
 	args := append([]string{"--no-optional-locks"}, diff[0], "--numstat", "-z", "-M")
@@ -1055,40 +1086,48 @@ func (g Git) countLines(top string, files []FileChange, diff []string) error {
 	var lines map[string]counts
 	inOrder := true
 	idx := 0
-	s := string(out)
+	rem := out
 	for {
-		field, rest, ok := nextNulField(s)
-		if !ok || field == "" {
+		field, rest, ok := nextNulFieldBytes(rem)
+		if !ok || len(field) == 0 {
 			break
 		}
-		addStr, afterAdd, ok1 := strings.Cut(field, "\t")
-		if !ok1 {
+		tab1 := bytes.IndexByte(field, '\t')
+		if tab1 < 0 {
 			break
 		}
-		delStr, path, ok2 := strings.Cut(afterAdd, "\t")
-		if !ok2 {
+		addBytes := field[:tab1]
+		afterAdd := field[tab1+1:]
+		tab2 := bytes.IndexByte(afterAdd, '\t')
+		if tab2 < 0 {
 			break
 		}
-		if path == "" {
+		delBytes := afterAdd[:tab2]
+		pathBytes := afterAdd[tab2+1:]
+		if len(pathBytes) == 0 {
 			// A rename lists its old path, then its new one.
-			_, afterOld, okOld := nextNulField(rest)
+			_, afterOld, okOld := nextNulFieldBytes(rest)
 			if okOld {
-				if newPath, afterNew, okNew := nextNulField(afterOld); okNew {
-					path = newPath
+				if newPath, afterNew, okNew := nextNulFieldBytes(afterOld); okNew {
+					pathBytes = newPath
 					rest = afterNew
 				}
 			}
 		}
 		// Binary files report "-", which counts as zero.
 		var added, deleted int
-		if addStr != "-" {
-			added, _ = strconv.Atoi(addStr)
+		if len(addBytes) > 0 && addBytes[0] != '-' {
+			if v, ok := parseInt64Bytes(addBytes); ok {
+				added = int(v)
+			}
 		}
-		if delStr != "-" {
-			deleted, _ = strconv.Atoi(delStr)
+		if len(delBytes) > 0 && delBytes[0] != '-' {
+			if v, ok := parseInt64Bytes(delBytes); ok {
+				deleted = int(v)
+			}
 		}
 		if inOrder {
-			if idx < len(files) && files[idx].Path == path {
+			if idx < len(files) && stringEqualBytes(files[idx].Path, pathBytes) {
 				files[idx].Added, files[idx].Deleted = added, deleted
 				idx++
 			} else {
@@ -1097,12 +1136,12 @@ func (g Git) countLines(top string, files []FileChange, diff []string) error {
 				for j := 0; j < idx; j++ {
 					lines[files[j].Path] = counts{files[j].Added, files[j].Deleted}
 				}
-				lines[path] = counts{added, deleted}
+				lines[string(pathBytes)] = counts{added, deleted}
 			}
 		} else {
-			lines[path] = counts{added, deleted}
+			lines[string(pathBytes)] = counts{added, deleted}
 		}
-		s = rest
+		rem = rest
 	}
 	if !inOrder {
 		for i := range files {
@@ -1359,12 +1398,33 @@ func (g Git) CommitFiles(path, hash string) (Changes, error) {
 		return Changes{}, err
 	}
 	files := Changes{Top: top, To: hash}
-	for name := range strings.SplitSeq(string(out), "\x00") {
+	if len(out) == 0 {
+		return files, nil
+	}
+	est := bytes.Count(out, []byte{0})
+	list := make([]FileChange, 0, est)
+	rem := string(out)
+	sorted := true
+	prev := ""
+	for len(rem) > 0 {
+		var name string
+		if idx := strings.IndexByte(rem, 0); idx >= 0 {
+			name, rem = rem[:idx], rem[idx+1:]
+		} else {
+			name, rem = rem, ""
+		}
 		if name != "" {
-			files.Files = append(files.Files, FileChange{Path: name, OldPath: name, Status: 'A'})
+			if sorted && prev != "" && name < prev {
+				sorted = false
+			}
+			prev = name
+			list = append(list, FileChange{Path: name, OldPath: name, Status: 'A'})
 		}
 	}
-	slices.SortFunc(files.Files, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
+	if !sorted {
+		slices.SortFunc(list, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
+	}
+	files.Files = list
 	return files, nil
 }
 
@@ -1381,18 +1441,55 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 	if err != nil {
 		return Changes{}, err
 	}
-	names := strings.Split(string(out), "\x00")
-	// Unmerged files list once per stage.
-	slices.Sort(names)
 	files := Changes{Top: top}
-	for _, name := range slices.Compact(names) {
+	if len(out) == 0 {
+		return files, nil
+	}
+	est := bytes.Count(out, []byte{0})
+	names := make([]string, 0, est)
+	rem := string(out)
+	sorted := true
+	hasDup := false
+	prev := ""
+	for len(rem) > 0 {
+		var name string
+		if idx := strings.IndexByte(rem, 0); idx >= 0 {
+			name, rem = rem[:idx], rem[idx+1:]
+		} else {
+			name, rem = rem, ""
+		}
 		if name == "" {
 			continue
 		}
-		if info, err := g.lstat(g.join(top, name)); err == nil && !info.IsDir() {
-			files.Files = append(files.Files, FileChange{Path: name, OldPath: name, Status: 'A'})
+		if prev != "" {
+			if name < prev {
+				sorted = false
+			} else if name == prev {
+				hasDup = true
+				continue
+			}
+		}
+		prev = name
+		names = append(names, name)
+	}
+	if !sorted {
+		slices.Sort(names)
+		names = slices.Compact(names)
+	} else if hasDup {
+		names = slices.Compact(names)
+	}
+	ctx, cancel := context.WithTimeout(g.context(), readTimeout)
+	defer cancel()
+	h := g.host()
+	goos := h.OS()
+	list := make([]FileChange, 0, len(names))
+	for _, name := range names {
+		full := host.Join(goos, top, host.FromSlash(goos, name))
+		if info, err := h.Lstat(ctx, full); err == nil && !info.IsDir() {
+			list = append(list, FileChange{Path: name, OldPath: name, Status: 'A'})
 		}
 	}
+	files.Files = list
 	return files, nil
 }
 

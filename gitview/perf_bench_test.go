@@ -3,8 +3,11 @@ package gitview
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -249,6 +252,7 @@ type benchHost struct {
 	diffCachedNS   []byte
 	diffCachedStat []byte
 	untrackedOut   []byte
+	lsTreeOut      []byte
 	blameOut       []byte
 	worktrees      []byte
 	remotesOut     []byte
@@ -332,6 +336,11 @@ func (h *benchHost) Run(_ context.Context, cmd host.Command) (int, error) {
 	case "ls-files":
 		if len(h.untrackedOut) > 0 {
 			return write(h.untrackedOut)
+		}
+		return 0, nil
+	case "ls-tree":
+		if len(h.lsTreeOut) > 0 {
+			return write(h.lsTreeOut)
 		}
 		return 0, nil
 	case "cat-file":
@@ -1146,6 +1155,355 @@ func TestParseBlameParity(t *testing.T) {
 		}
 		if l.Author == "" || l.AuthorEmail == "" || l.Date.IsZero() {
 			t.Fatalf("line %d incomplete metadata: %+v", i, l)
+		}
+	}
+}
+
+func BenchmarkGitWorktreeFiles_1000(b *testing.B) {
+	var raw bytes.Buffer
+	files := make(map[string][]byte, 1000)
+	for i := 0; i < 1000; i++ {
+		rel := fmt.Sprintf("pkg/service%02d/internal/sub%d/file_%04d.go", i%20, i%5, i)
+		raw.WriteString(rel)
+		raw.WriteByte(0)
+		files["/repo/"+rel] = []byte("package sub\n")
+	}
+	h := &benchHost{
+		untrackedOut: raw.Bytes(),
+		files:        files,
+	}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ch, err := g.WorktreeFiles("/repo")
+		if err != nil || len(ch.Files) != 1000 {
+			b.Fatalf("files=%d err=%v", len(ch.Files), err)
+		}
+	}
+}
+
+func BenchmarkGitCommitFiles_1000(b *testing.B) {
+	var raw bytes.Buffer
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&raw, "pkg/service%02d/internal/sub%d/file_%04d.go\x00", i%20, i%5, i)
+	}
+	h := &benchHost{lsTreeOut: raw.Bytes()}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ch, err := g.CommitFiles("/repo", benchHash(0))
+		if err != nil || len(ch.Files) != 1000 {
+			b.Fatalf("files=%d err=%v", len(ch.Files), err)
+		}
+	}
+}
+
+func BenchmarkViewTextLookup(b *testing.B) {
+	v := New(Options{Language: "zh-Hans", Dispatch: func(fn func()) { fn() }})
+	keys := []string{"commit", "stage_change", "unstage_change", "all_commits", "current_changes", "branches", "tags", "stashes"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, k := range keys {
+			if v.text(k) == "" {
+				b.Fatal("empty text")
+			}
+		}
+	}
+}
+
+func BenchmarkAvatarHash(b *testing.B) {
+	emails := []string{
+		"Alice.Dev@Example.COM",
+		"  bob.builder@company.org  ",
+		"carol@github.com",
+		"david+tag@example.net",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, e := range emails {
+			if len(avatarHash(e)) != 64 {
+				b.Fatal("bad hash")
+			}
+		}
+	}
+}
+
+func BenchmarkParseSubmoduleStatus_100(b *testing.B) {
+	var cfg, st strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&cfg, "submodule.mod%03d.path libs/mod%03d\n", i, i)
+		fmt.Fprintf(&cfg, "submodule.mod%03d.url https://github.com/org/mod%03d.git\n", i, i)
+		prefix := ' '
+		switch i % 4 {
+		case 1:
+			prefix = '+'
+		case 2:
+			prefix = '-'
+		case 3:
+			prefix = 'U'
+		}
+		fmt.Fprintf(&st, "%c%s libs/mod%03d (v1.%d.0)\n", prefix, benchHash(i), i, i)
+	}
+	cfgRaw, stRaw := cfg.String(), st.String()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		urls := parseGitmodulesConfig(cfgRaw)
+		subs := parseSubmoduleStatus(stRaw, urls)
+		if len(subs) != 100 {
+			b.Fatalf("subs=%d", len(subs))
+		}
+	}
+}
+
+func BenchmarkViewCurrentChangesInvalidate_200Files(b *testing.B) {
+	nsStaged, stStaged := makeBenchDiffOutputs(80)
+	nsUnstaged, stUnstaged := makeBenchDiffOutputs(120)
+	before, after := makeBenchTextPair(200)
+	h := newBenchViewHost(500, 100)
+	h.diffCachedNS = nsStaged
+	h.diffCachedStat = stStaged
+	h.diffNS = nsUnstaged
+	h.diffStat = stUnstaged
+	h.blobs = map[string][]byte{":pkg/service00/internal/sub0/handler_000.go": before}
+	h.files = map[string][]byte{"/repo/pkg/service00/internal/sub0/handler_000.go": after}
+	var v *View
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		v = New(Options{
+			Dispatch: cx.Post,
+			Host:     h,
+			Language: "zh-Hans",
+		})
+		v.Bind(cx)
+		cx.Cleanup(v.Close)
+		return core.View{Style: ui.FillRest, Children: []core.Node{v.Node()}}
+	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	v.SetPath("/repo")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !v.Loading() && v.current.loaded && len(v.current.changes.Files) == 200
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.invalidate()
+		app.Settle()
+	}
+}
+
+func BenchmarkViewCommitBoxTyping_200Files(b *testing.B) {
+	nsStaged, stStaged := makeBenchDiffOutputs(80)
+	nsUnstaged, stUnstaged := makeBenchDiffOutputs(120)
+	h := newBenchViewHost(500, 100)
+	h.diffCachedNS = nsStaged
+	h.diffCachedStat = stStaged
+	h.diffNS = nsUnstaged
+	h.diffStat = stUnstaged
+	var v *View
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		v = New(Options{
+			Dispatch: cx.Post,
+			Host:     h,
+			Language: "zh-Hans",
+		})
+		v.Bind(cx)
+		cx.Cleanup(v.Close)
+		return core.View{Style: ui.FillRest, Children: []core.Node{v.Node()}}
+	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	v.SetPath("/repo")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !v.Loading() && v.current.loaded && len(v.current.changes.Files) == 200
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			v.messages[v.path] = "feat(gitview): optimize hot path"
+		} else {
+			v.messages[v.path] = "feat(gitview): optimize hot path!"
+		}
+		v.edited()
+		app.Settle()
+	}
+}
+
+func refPickLines(old, new []byte, take func(side diffSide, line int) bool) []byte {
+	a, b := bytes.Split(old, []byte("\n")), bytes.Split(new, []byte("\n"))
+	var out []byte
+	first := true
+	appendLine := func(line []byte) {
+		if !first {
+			out = append(out, '\n')
+		}
+		first = false
+		out = append(out, line...)
+	}
+	at := 0
+	for _, h := range lineHunks(a, b) {
+		for i := at; i < h.OldStart; i++ {
+			appendLine(a[i])
+		}
+		for i := h.OldStart; i < h.OldEnd; i++ {
+			if !take(sideOld, i) {
+				appendLine(a[i])
+			}
+		}
+		for i := h.NewStart; i < h.NewEnd; i++ {
+			if take(sideNew, i) {
+				appendLine(b[i])
+			}
+		}
+		at = h.OldEnd
+	}
+	for i := at; i < len(a); i++ {
+		appendLine(a[i])
+	}
+	return out
+}
+
+func TestPickLinesParity(t *testing.T) {
+	pairs := [][2]string{
+		{"", ""},
+		{"a", "a"},
+		{"a\nb\nc", "a\nc"},
+		{"a\nb\nc\nd", "a\nc\nd"},
+		{"X\nY\nZ", "\nY\nZ"},
+		{"a\nX\nY\nZ", "a\n\nY\nZ"},
+		{"a\n", "a\nX"},
+		{"\nX", "\nY"},
+		{"p1\np2\nold1\nold2\ns1\ns2\n", "p1\np2\nnew1\nnew2\nnew3\ns1\ns2\n"},
+	}
+	takes := []struct {
+		name string
+		fn   func(diffSide, int) bool
+	}{
+		{"all", func(diffSide, int) bool { return true }},
+		{"none", func(diffSide, int) bool { return false }},
+		{"oldOnly", func(s diffSide, _ int) bool { return s == sideOld }},
+		{"newOnly", func(s diffSide, _ int) bool { return s == sideNew }},
+		{"even", func(_ diffSide, l int) bool { return l%2 == 0 }},
+	}
+	for _, p := range pairs {
+		for _, tk := range takes {
+			got := pickLines([]byte(p[0]), []byte(p[1]), tk.fn)
+			want := refPickLines([]byte(p[0]), []byte(p[1]), tk.fn)
+			if !bytes.Equal(got, want) {
+				t.Errorf("pickLines(%q, %q, %s) = %q, want %q", p[0], p[1], tk.name, got, want)
+			}
+		}
+	}
+}
+
+func TestComputeHeadAncestorsAndDescendantsOutOfOrder(t *testing.T) {
+	topo := parseCommits(makeBenchLogOutput(60))
+	reversed := slices.Clone(topo)
+	slices.Reverse(reversed)
+	for _, tc := range []struct {
+		name    string
+		commits []Commit
+		head    string
+	}{
+		{"topo-tip", topo, topo[0].Hash},
+		{"topo-mid", topo, topo[30].Hash},
+		{"topo-root", topo, topo[len(topo)-1].Hash},
+		{"reversed-tip", reversed, topo[0].Hash},
+		{"reversed-mid", reversed, topo[30].Hash},
+		{"missing-head", topo, benchHash(99999)},
+	} {
+		idx := buildCommitIndex(tc.commits)
+		gotA := computeHeadAncestors(tc.commits, tc.head)
+		wantA := computeHeadAncestorsWithIndex(tc.commits, idx, tc.head)
+		if !maps.Equal(gotA, wantA) {
+			t.Errorf("%s ancestors mismatch: got %d want %d", tc.name, len(gotA), len(wantA))
+		}
+		gotD := computeHeadDescendants(tc.commits, tc.head)
+		wantD := computeHeadDescendantsWithIndex(tc.commits, idx, tc.head)
+		if !maps.Equal(gotD, wantD) {
+			t.Errorf("%s descendants mismatch: got %d want %d", tc.name, len(gotD), len(wantD))
+		}
+	}
+}
+
+func TestParseBlameCachedFastPathEdgeCases(t *testing.T) {
+	h1 := benchHash(1)
+	h2 := benchHash(2)
+	// Mix of --line-porcelain (full headers), --porcelain (short headers), and CRLF.
+	raw := h1 + " 1 1 2\r\n" +
+		"author Alice\r\n" +
+		"author-mail <alice@example.com>\r\n" +
+		"author-time 1700000000\r\n" +
+		"filename a.go\r\n" +
+		"\tline one\r\n" +
+		h1 + " 2 2 1\r\n" +
+		"\tline two\r\n" +
+		h2 + " 3 3 1\n" +
+		"author Bob\n" +
+		"author-mail <bob@example.com>\n" +
+		"author-time 1700000100\n" +
+		"summary msg\n" +
+		"filename a.go\n" +
+		"\tline three\n" +
+		h1 + " 4 4 1\n" +
+		"author Alice\n" +
+		"author-mail <alice@example.com>\n" +
+		"author-time 1700000000\n" +
+		"filename a.go\n" +
+		"\tline four\n"
+	lines := parseBlame([]byte(raw))
+	if len(lines) != 4 {
+		t.Fatalf("len=%d", len(lines))
+	}
+	wantTexts := []string{"line one", "line two", "line three", "line four"}
+	wantAuthors := []string{"Alice", "Alice", "Bob", "Alice"}
+	for i := range lines {
+		if lines[i].Text != wantTexts[i] || lines[i].Author != wantAuthors[i] {
+			t.Errorf("line %d = %+v", i, lines[i])
+		}
+	}
+}
+
+func TestChangeTreeCompactAndPaneAnyCache(t *testing.T) {
+	p := &filePane{
+		changes: Changes{
+			Files: []FileChange{
+				{Path: "a/b/c/file1.go", Status: 'M', Area: AreaStaged},
+				{Path: "a/b/c/file2.go", Status: 'A', Area: AreaStaged},
+				{Path: "x/y/file3.go", Status: 'M', Area: AreaUnstaged},
+			},
+		},
+	}
+	p.tree = newChangeTree(p.changes.Files)
+	stagedRoots := p.rootsAny(AreaStaged)
+	if len(stagedRoots) != 1 || stagedRoots[0].(string) != "\x00staged/a/b/c/" {
+		t.Fatalf("stagedRoots = %+v", stagedRoots)
+	}
+	if n := p.tree.nodes["\x00staged/a/b/c/"]; n == nil || n.name != "a/b/c" {
+		t.Fatalf("compacted dir = %+v", n)
+	}
+	unstagedRoots := p.rootsAny(AreaUnstaged)
+	if len(unstagedRoots) != 1 || p.tree.nodes[unstagedRoots[0].(string)].name != "x/y" {
+		t.Fatalf("unstagedRoots = %+v", unstagedRoots)
+	}
+}
+
+func TestAvatarHashParity(t *testing.T) {
+	emails := []string{
+		"",
+		"   ",
+		"Alice.Dev@Example.COM",
+		"  bob+tag@company.org\t\n",
+		"ümlaut@example.com",
+		strings.Repeat("A", 140) + "@Example.COM",
+	}
+	for _, e := range emails {
+		got := avatarHash(e)
+		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(e))))
+		want := hex.EncodeToString(sum[:])
+		if got != want {
+			t.Errorf("avatarHash(%q) = %q, want %q", e, got, want)
 		}
 	}
 }

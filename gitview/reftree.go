@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,37 @@ func newRefTrees(refs Refs, branchSortDate, remoteBranchSortDate, tagSortDate bo
 }
 
 func buildRefTreesLeavesKey(branches, remotes, tags []*refNode) string {
-	var b strings.Builder
+	h := sha256.New()
+	var buf [2048]byte
+	pos := 0
+	flush := func() {
+		if pos > 0 {
+			h.Write(buf[:pos])
+			pos = 0
+		}
+	}
+	writeByte := func(c byte) {
+		if pos == len(buf) {
+			flush()
+		}
+		buf[pos] = c
+		pos++
+	}
+	writeStr := func(s string) {
+		if len(s) == 0 {
+			return
+		}
+		if pos+len(s) <= len(buf) {
+			pos += copy(buf[pos:], s)
+			return
+		}
+		flush()
+		if len(s) >= len(buf) {
+			h.Write([]byte(s))
+			return
+		}
+		pos = copy(buf[:], s)
+	}
 	var numBuf [24]byte
 	var walk func(nodes []*refNode)
 	walk = func(nodes []*refNode) {
@@ -36,27 +67,38 @@ func buildRefTreesLeavesKey(branches, remotes, tags []*refNode) string {
 				walk(n.children)
 				continue
 			}
-			b.WriteString(n.path)
-			b.WriteByte(' ')
-			b.WriteString(n.hash)
-			b.WriteByte(' ')
-			b.WriteString(n.upstream.Remote)
-			b.WriteByte('\x01')
-			b.WriteString(n.upstream.Branch)
-			b.WriteByte(' ')
-			b.Write(strconv.AppendInt(numBuf[:0], int64(n.ahead), 10))
-			b.WriteByte(',')
-			b.Write(strconv.AppendInt(numBuf[:0], int64(n.behind), 10))
-			b.WriteByte('\n')
+			writeStr(n.path)
+			writeByte(' ')
+			writeStr(n.hash)
+			writeByte(' ')
+			writeStr(n.upstream.Remote)
+			writeByte('\x01')
+			writeStr(n.upstream.Branch)
+			writeByte(' ')
+			digits := strconv.AppendInt(numBuf[:0], int64(n.ahead), 10)
+			if pos+len(digits) > len(buf) {
+				flush()
+			}
+			pos += copy(buf[pos:], digits)
+			writeByte(',')
+			digits = strconv.AppendInt(numBuf[:0], int64(n.behind), 10)
+			if pos+len(digits) > len(buf) {
+				flush()
+			}
+			pos += copy(buf[pos:], digits)
+			writeByte('\n')
 		}
 	}
 	walk(branches)
-	b.WriteByte(0)
+	writeByte(0)
 	walk(remotes)
-	b.WriteByte(0)
+	writeByte(0)
 	walk(tags)
-	b.WriteByte(0)
-	return b.String()
+	writeByte(0)
+	flush()
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return string(sum[:])
 }
 
 // refNode is a ref, or a folder of refs when children is not nil. path is

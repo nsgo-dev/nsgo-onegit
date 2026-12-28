@@ -989,12 +989,33 @@ func buildCommitIndex(commits []Commit) map[string]int {
 }
 
 // computeHeadAncestors returns HEAD and every commit reachable from HEAD by
-// walking parent edges in commits.
+// walking parent edges in commits. In Git's topological/date order (children
+// before parents), a single forward pass collects all ancestors without
+// building a hash-to-index map; out-of-order inputs fall back to exact BFS.
 func computeHeadAncestors(commits []Commit, head string) map[string]bool {
 	if head == "" {
 		return nil
 	}
-	return computeHeadAncestorsWithIndex(commits, buildCommitIndex(commits), head)
+	ancestors := make(map[string]bool, max(1, len(commits)))
+	ancestors[head] = true
+	if len(commits) == 0 {
+		return ancestors
+	}
+	expanded := make([]bool, len(commits))
+	for i := range commits {
+		if ancestors[commits[i].Hash] {
+			expanded[i] = true
+			for _, p := range commits[i].Parents {
+				ancestors[p] = true
+			}
+		}
+	}
+	for i := range commits {
+		if !expanded[i] && ancestors[commits[i].Hash] {
+			return computeHeadAncestorsWithIndex(commits, buildCommitIndex(commits), head)
+		}
+	}
+	return ancestors
 }
 
 func computeHeadAncestorsWithIndex(commits []Commit, index map[string]int, head string) map[string]bool {
@@ -1033,17 +1054,66 @@ func computeHeadAncestorsWithIndex(commits []Commit, index map[string]int, head 
 }
 
 // computeHeadDescendants returns every strict descendant of HEAD by reversing
-// parent edges in commits and walking forward from HEAD.
+// parent edges in commits and walking forward from HEAD. In Git's topological/
+// date order (children before parents), a single backward pass collects all
+// descendants without allocating a commit index or reverse-edge graph; out-of-
+// order inputs fall back to exact BFS.
 func computeHeadDescendants(commits []Commit, head string) map[string]bool {
 	if head == "" {
 		return nil
 	}
-	return computeHeadDescendantsWithIndex(commits, buildCommitIndex(commits), head)
+	if len(commits) == 0 {
+		return map[string]bool{}
+	}
+	var descendants map[string]bool
+	for i := len(commits) - 1; i >= 0; i-- {
+		for _, p := range commits[i].Parents {
+			if p == head || (descendants != nil && descendants[p]) {
+				if descendants == nil {
+					descendants = make(map[string]bool, max(16, i+1))
+				}
+				descendants[commits[i].Hash] = true
+				break
+			}
+		}
+	}
+	if descendants == nil {
+		return map[string]bool{}
+	}
+	// Verify no out-of-order child was missed; fall back to exact BFS if so.
+	for i := len(commits) - 1; i >= 0; i-- {
+		if descendants[commits[i].Hash] {
+			continue
+		}
+		for _, p := range commits[i].Parents {
+			if p == head || descendants[p] {
+				return computeHeadDescendantsWithIndex(commits, buildCommitIndex(commits), head)
+			}
+		}
+	}
+	return descendants
 }
 
 func computeHeadDescendantsWithIndex(commits []Commit, index map[string]int, head string) map[string]bool {
 	if head == "" {
 		return nil
+	}
+	// Fast check: when HEAD is at the tip of history (no commit lists head as a
+	// parent), return immediately without building the reverse-edge graph.
+	hasChild := false
+	for i := range commits {
+		for _, p := range commits[i].Parents {
+			if p == head {
+				hasChild = true
+				break
+			}
+		}
+		if hasChild {
+			break
+		}
+	}
+	if !hasChild {
+		return map[string]bool{}
 	}
 	headIdx, headInCommits := index[head]
 	type childEdge struct{ child, next int }
@@ -1423,7 +1493,13 @@ func (v *View) refsKey() string {
 			b.WriteByte('\n')
 		}
 	} else if len(v.repo.github) > 1 {
-		names := make([]string, 0, len(v.repo.github))
+		var nameBuf [8]string
+		var names []string
+		if len(v.repo.github) <= len(nameBuf) {
+			names = nameBuf[:0]
+		} else {
+			names = make([]string, 0, len(v.repo.github))
+		}
 		for name := range v.repo.github {
 			names = append(names, name)
 		}
@@ -1734,7 +1810,7 @@ func (v *View) sidebarItem(cx *core.Scope, label string, icon func() *core.SVG, 
 	if trailing != nil {
 		children = append(children, trailing)
 	}
-	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: v.is(selected), NoFocus: true,
+	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: func() bool { v.track(); return selected() }, NoFocus: true,
 		Style: style, StyleFunc: styleFunc, OnPress: press, Children: children}
 	if menu != nil {
 		r.OnContextMenu = v.menuOn(cx, menu)
@@ -1760,7 +1836,7 @@ func (v *View) treeItem(cx *core.Scope, label, tip string, depth int, selected, 
 		return s
 	}
 	slot := core.View{Style: core.Style{Width: core.Pt(arrowSlot), FlexShrink: core.NoShrink}}
-	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: v.is(selected), NoFocus: true,
+	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: func() bool { v.track(); return selected() }, NoFocus: true,
 		Style: style, StyleFunc: styleFunc, Children: []core.Node{slot, text},
 		OnPress: func(e core.PressEvent) {
 			if e.Clicks >= 2 && activate != nil {

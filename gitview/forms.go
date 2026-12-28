@@ -50,19 +50,31 @@ func (v *View) dialogNode(cx *core.Scope, d dialogSpec) core.Node {
 	if d.height > 0 {
 		style.Height = core.Pt(d.height)
 	}
-	dialog := ui.Dialog{Open: open, TestID: d.testID, Inset: v.opts.DialogInset, Style: style,
+	dialog := ui.Dialog{Open: shown.Get, TestID: d.testID, Inset: v.opts.DialogInset, Style: style,
 		OnOpenChange: func(o bool, _ reason) {
 			if !o && *d.open {
 				*d.open = false
 				v.invalidate()
 			}
 		},
-		TitleFunc: func() string { v.watch(); return d.title() },
+		TitleFunc: func() string {
+			if !shown.Get() {
+				return ""
+			}
+			v.watch()
+			return d.title()
+		},
 		Children:  []core.Node{built(d.body)},
 		Footer:    []core.Node{built(d.actions)},
 		OnConfirm: d.confirm}
 	if d.description != nil {
-		dialog.DescriptionFunc = func() string { v.watch(); return d.description() }
+		dialog.DescriptionFunc = func() string {
+			if !shown.Get() {
+				return ""
+			}
+			v.watch()
+			return d.description()
+		}
 	}
 	if d.alert {
 		dialog.Role = core.RoleAlertDialog
