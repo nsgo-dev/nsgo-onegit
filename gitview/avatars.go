@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	_ "golang.org/x/image/webp"
 
@@ -56,6 +57,17 @@ const githubUnknownEmail = "nobody@gitview.invalid"
 type avatarEntry struct {
 	key  string
 	data []byte
+	uri  string
+}
+
+func makeAvatarURI(key string, data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	var hexBuf [16]byte
+	hex.Encode(hexBuf[:], sum[:8])
+	return "avatar:" + key + ":" + string(hexBuf[:])
 }
 
 // avatarCache holds the authors' avatars by email hash: a picture, or nil
@@ -123,19 +135,28 @@ func (ac *avatarCache) needsRetry(key string) bool {
 // lookupOrStart returns the cached picture for key (promoting it as most
 // recently used) or reports whether the caller should start fetching key.
 func (ac *avatarCache) lookupOrStart(key string) ([]byte, bool) {
+	data, _, start := ac.lookupOrStartWithURI(key)
+	return data, start
+}
+
+// lookupOrStartWithURI returns the cached picture and its synthetic URI for key
+// (promoting it as most recently used) or reports whether the caller should
+// start fetching key.
+func (ac *avatarCache) lookupOrStartWithURI(key string) ([]byte, string, bool) {
 	ac.cacheMu.Lock()
 	defer ac.cacheMu.Unlock()
 	if elem, ok := ac.images[key]; ok {
 		ac.order.MoveToFront(elem)
-		return elem.Value.(*avatarEntry).data, false
+		entry := elem.Value.(*avatarEntry)
+		return entry.data, entry.uri, false
 	}
 	if _, busy := ac.inFlight[key]; busy {
-		return nil, false
+		return nil, "", false
 	}
 	ac.inFlight[key] = struct{}{}
 	ac.putLocked(key, nil)
 	delete(ac.retry, key)
-	return nil, true
+	return nil, "", true
 }
 
 func (ac *avatarCache) finishFetch(key string) {
@@ -214,11 +235,12 @@ func (ac *avatarCache) putLocked(key string, data []byte) bool {
 		entry := elem.Value.(*avatarEntry)
 		ac.totalBytes += len(data) - len(entry.data)
 		entry.data = data
+		entry.uri = makeAvatarURI(key, data)
 		ac.order.MoveToFront(elem)
 		ac.evictLocked()
 		return true
 	}
-	elem := ac.order.PushFront(&avatarEntry{key: key, data: data})
+	elem := ac.order.PushFront(&avatarEntry{key: key, data: data, uri: makeAvatarURI(key, data)})
 	ac.images[key] = elem
 	ac.totalBytes += len(data)
 	ac.evictLocked()
@@ -248,8 +270,33 @@ func (ac *avatarCache) evictLocked() {
 // avatarHash is Gravatar's key for an email: the SHA-256 of its trimmed,
 // lowercase form.
 func avatarHash(email string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
-	return hex.EncodeToString(sum[:])
+	trimmed := strings.TrimSpace(email)
+	var sum [sha256.Size]byte
+	if len(trimmed) <= 128 {
+		var buf [128]byte
+		ascii := true
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if c >= 0x80 {
+				ascii = false
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		if ascii {
+			sum = sha256.Sum256(buf[:len(trimmed)])
+			var hexBuf [sha256.Size * 2]byte
+			hex.Encode(hexBuf[:], sum[:])
+			return string(hexBuf[:])
+		}
+	}
+	sum = sha256.Sum256([]byte(strings.ToLower(trimmed)))
+	var hexBuf [sha256.Size * 2]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:])
 }
 
 // avatar returns the picture of email, or nil while it is read or when
@@ -259,17 +306,23 @@ func (v *View) avatar(email string) []byte {
 	if v.avatars == nil || strings.TrimSpace(email) == "" {
 		return nil
 	}
-	return v.avatarByKey(email, avatarHash(email))
+	data, _ := v.avatarWithURIByKey(email, avatarHash(email))
+	return data
 }
 
 func (v *View) avatarByKey(email, key string) []byte {
+	data, _ := v.avatarWithURIByKey(email, key)
+	return data
+}
+
+func (v *View) avatarWithURIByKey(email, key string) ([]byte, string) {
 	ac := v.avatars
 	if ac == nil || key == "" {
-		return nil
+		return nil, ""
 	}
-	img, start := ac.lookupOrStart(key)
+	img, uri, start := ac.lookupOrStartWithURI(key)
 	if !start {
-		return img
+		return img, uri
 	}
 	go func() {
 		defer ac.finishFetch(key)
@@ -305,7 +358,7 @@ func (v *View) avatarByKey(email, key string) []byte {
 			v.invalidate()
 		})
 	}()
-	return nil
+	return nil, ""
 }
 
 // read returns the picture of email from the disk cache while fresh, else
@@ -482,6 +535,180 @@ func avatarSourceURI(email string, data []byte) string {
 	return fmt.Sprintf("avatar:%s:%x", avatarHash(email), sum[:8])
 }
 
+// avatarInitials matches base.Avatar's initials fallback: first letters of
+// the first two words uppercased, or first two letters of a single cased word,
+// or first rune of a caseless script.
+func avatarInitials(name string) string {
+	words := strings.Fields(name)
+	if len(words) == 0 {
+		return ""
+	}
+	first := []rune(words[0])
+	var picked []rune
+	switch {
+	case len(words) > 1:
+		picked = []rune{first[0], []rune(words[1])[0]}
+	case unicode.IsUpper(first[0]) || unicode.IsLower(first[0]):
+		picked = first[:min(2, len(first))]
+	default:
+		picked = first[:1]
+	}
+	return strings.ToUpper(string(picked))
+}
+
+var alwaysHiddenA11y = func() bool { return true }
+
+// reactiveAvatar renders an author avatar whose name and email update in place
+// as a virtualized list cell is recycled, avoiding Dynamic view teardown on
+// every author change.
+func (v *View) reactiveAvatar(cx *core.Scope, nameFn, emailFn func() string, size core.Points) core.Node {
+	d := size
+	if d <= 0 {
+		d = 32
+	}
+	fontSize := max(core.Points(8), 6+d*0.16)
+	outerStyle := core.Style{
+		Width: core.Pt(d), Height: core.Pt(d), FlexShrink: core.NoShrink,
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		CornerRadius: d / 2, Background: core.ColorSurfaceHover,
+		BorderColor: core.ColorSurface, Color: core.ColorText,
+	}
+	fallbackStyle := core.Style{
+		Width: core.Pct(100), Height: core.Pct(100),
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		FontSize: fontSize, LineHeight: fontSize + 2, FontWeight: ui.Medium,
+	}
+	if v.avatars == nil {
+		return core.View{
+			Style: outerStyle, Role: core.RoleImage, LabelFunc: nameFn,
+			Accessible: true,
+			Children: []core.Node{
+				core.View{
+					Style:                       fallbackStyle,
+					AccessibilityElementsHidden: alwaysHiddenA11y,
+					Children: []core.Node{
+						core.Text{ContentFunc: func() string { return avatarInitials(nameFn()) }},
+					},
+				},
+			},
+		}
+	}
+	src := core.NewMemoFunc(cx, func() core.ImageSource {
+		v.track()
+		email := emailFn()
+		if strings.TrimSpace(email) == "" {
+			return core.ImageSource{}
+		}
+		data, uri := v.avatarWithURIByKey(email, avatarHash(email))
+		if data == nil || uri == "" {
+			return core.ImageSource{}
+		}
+		return core.ImageSource{URI: uri, Data: data}
+	}, func(a, b core.ImageSource) bool {
+		return a.URI == b.URI
+	})
+	loaded := core.NewSignal(cx, false)
+	cx.Effect(func() {
+		src.Get()
+		cx.Untrack(func() { loaded.Set(false) })
+	})
+	fallback := core.Show{
+		When: func() bool { return !loaded.Get() },
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				Style:                       fallbackStyle,
+				AccessibilityElementsHidden: alwaysHiddenA11y,
+				Children: []core.Node{
+					core.Text{ContentFunc: func() string { return avatarInitials(nameFn()) }},
+				},
+			}
+		},
+	}
+	imgStyle := core.Style{
+		Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0),
+		Right: core.Pt(0), Bottom: core.Pt(0), CornerRadius: d / 2,
+	}
+	imageNode := core.Dynamic(func(*core.Scope) core.Node {
+		s := src.Get()
+		if s.URI == "" {
+			return nil
+		}
+		return core.Image{
+			Source:     s,
+			ResizeMode: core.Cover,
+			Style:      imgStyle,
+			StyleFunc: func() core.Style {
+				if loaded.Get() {
+					return core.Style{Opacity: core.Alpha(1)}
+				}
+				return core.Style{Opacity: core.Alpha(0)}
+			},
+			ElementsHidden: true,
+			OnLoad:         func(core.Size) { loaded.Set(true) },
+			OnError:        func(error) { loaded.Set(false) },
+		}
+	})
+	return core.View{
+		Style: outerStyle, Role: core.RoleImage, LabelFunc: nameFn,
+		Accessible: true,
+		Children:   []core.Node{fallback, imageNode},
+	}
+}
+
+// reactiveAvatarStack renders the commit author's avatar and up to two
+// co-authors' avatars while only remounting when the co-author count changes.
+func (v *View) reactiveAvatarStack(cx *core.Scope, at func() Commit, size core.Points) core.Node {
+	coCount := core.NewMemo(cx, func() int { return min(len(at().CoAuthors), 2) })
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		n := coCount.Get()
+		var node core.Node
+		cx.Untrack(func() {
+			if n == 0 {
+				node = v.reactiveAvatar(cx, func() string { return at().Author }, func() string { return at().AuthorEmail }, size)
+				return
+			}
+			colors := ui.ColorsOf(cx)
+			step := size * 0.35
+			ringed := func(nameFn, emailFn func() string, left core.Points) core.Node {
+				return core.View{
+					Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(left), CornerRadius: size/2 + 1, BorderWidth: 1},
+					StyleFunc: func() core.Style {
+						return core.Style{BorderColor: colors.Background(), Background: colors.Background()}
+					},
+					Children: []core.Node{v.reactiveAvatar(cx, nameFn, emailFn, size)},
+				}
+			}
+			layers := make([]core.Node, 0, n+1)
+			for i := n - 1; i >= 0; i-- {
+				idx := i
+				layers = append(layers, ringed(
+					func() string {
+						co := at().CoAuthors
+						if idx < len(co) {
+							return co[idx].Name
+						}
+						return ""
+					},
+					func() string {
+						co := at().CoAuthors
+						if idx < len(co) {
+							return co[idx].Email
+						}
+						return ""
+					},
+					step*core.Points(i+1),
+				))
+			}
+			layers = append(layers, ringed(func() string { return at().Author }, func() string { return at().AuthorEmail }, 0))
+			node = core.View{
+				Style:    core.Style{Width: core.Pt(size + step*core.Points(n) + 2), Height: core.Pt(size + 2), FlexShrink: core.NoShrink},
+				Children: layers,
+			}
+		})
+		return node
+	})
+}
+
 // avatarView is a commit author's avatar, size wide, or their initials
 // until it is read or when there is none.
 func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) core.Node {
@@ -492,21 +719,24 @@ func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) 
 	if strings.TrimSpace(email) != "" {
 		key = avatarHash(email)
 	}
-	picture := core.NewMemoFunc(cx, func() []byte {
+	picture := core.NewMemoFunc(cx, func() core.ImageSource {
 		v.track()
 		if key == "" {
-			return nil
+			return core.ImageSource{}
 		}
-		return v.avatarByKey(email, key)
-	}, func(a, b []byte) bool {
-		return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0] || bytes.Equal(a, b))
+		data, uri := v.avatarWithURIByKey(email, key)
+		if data == nil || uri == "" {
+			return core.ImageSource{}
+		}
+		return core.ImageSource{URI: uri, Data: data}
+	}, func(a, b core.ImageSource) bool {
+		return a.URI == b.URI
 	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		data := picture.Get()
+		src := picture.Get()
 		a := ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: core.NoShrink}}
-		if data != nil {
-			sum := sha256.Sum256(data)
-			a.Image = core.ImageSource{URI: "avatar:" + key + ":" + hex.EncodeToString(sum[:8]), Data: data}
+		if src.URI != "" {
+			a.Image = src
 		}
 		return a
 	})

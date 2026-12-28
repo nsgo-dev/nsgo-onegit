@@ -43,9 +43,48 @@ const (
 // line added, while the others stay as old has them. Lines are split on \n,
 // as the diff counts them, so a \r stays with its line.
 func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte {
-	a, b := bytes.Split(old, []byte("\n")), bytes.Split(new, []byte("\n"))
+	if bytes.Equal(old, new) {
+		return append([]byte(nil), old...)
+	}
+	// Trim identical full lines at the start and end before splitting.
+	minLen := min(len(old), len(new))
+	diffPos := 0
+	for diffPos < minLen && old[diffPos] == new[diffPos] {
+		diffPos++
+	}
+	prefixBytes := 0
+	prefixLines := 0
+	if diffPos > 0 {
+		if nl := bytes.LastIndexByte(old[:diffPos], '\n'); nl >= 0 {
+			prefixBytes = nl + 1
+			prefixLines = bytes.Count(old[:prefixBytes], []byte{'\n'})
+		}
+	}
+	midOld := old[prefixBytes:]
+	midNew := new[prefixBytes:]
+	minLen = min(len(midOld), len(midNew))
+	suf := 0
+	for suf < minLen && midOld[len(midOld)-1-suf] == midNew[len(midNew)-1-suf] {
+		suf++
+	}
+	suffixStartOld := len(midOld)
+	suffixStartNew := len(midNew)
+	if suf > 0 {
+		tail := midOld[len(midOld)-suf:]
+		if nl := bytes.IndexByte(tail, '\n'); nl >= 0 {
+			keep := suf - nl // includes the leading '\n' before the identical suffix lines
+			suffixStartOld = len(midOld) - keep
+			suffixStartNew = len(midNew) - keep
+		}
+	}
+	a := bytes.Split(midOld[:suffixStartOld], []byte("\n"))
+	b := bytes.Split(midNew[:suffixStartNew], []byte("\n"))
 	out := make([]byte, 0, max(len(old), len(new)))
 	first := true
+	if prefixBytes > 0 {
+		out = append(out, old[:prefixBytes-1]...)
+		first = false
+	}
 	appendLine := func(line []byte) {
 		if !first {
 			out = append(out, '\n')
@@ -59,12 +98,12 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 			appendLine(a[i])
 		}
 		for i := h.OldStart; i < h.OldEnd; i++ {
-			if !take(sideOld, i) {
+			if !take(sideOld, prefixLines+i) {
 				appendLine(a[i])
 			}
 		}
 		for i := h.NewStart; i < h.NewEnd; i++ {
-			if take(sideNew, i) {
+			if take(sideNew, prefixLines+i) {
 				appendLine(b[i])
 			}
 		}
@@ -72,6 +111,13 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 	}
 	for i := at; i < len(a); i++ {
 		appendLine(a[i])
+	}
+	if suffixStartOld < len(midOld) {
+		if first {
+			out = append(out, midOld[suffixStartOld+1:]...)
+		} else {
+			out = append(out, midOld[suffixStartOld:]...)
+		}
 	}
 	return out
 }
@@ -225,6 +271,17 @@ func regionAction(cx *core.Scope, label string, disabled func() bool, press func
 		Children: []core.Node{core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: 11}, StyleFunc: textStyle(colors.Text)}}}
 }
 
+// areaFileCount counts the files in the pane's area without allocating.
+func areaFileCount(p *filePane, area Area) int {
+	n := 0
+	for i := range p.changes.Files {
+		if p.changes.Files[i].Area == area {
+			n++
+		}
+	}
+	return n
+}
+
 // areaFiles lists the files of the pane's area.
 func areaFiles(p *filePane, area Area) []FileChange {
 	var files []FileChange
@@ -246,7 +303,7 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 	}
 	title := line(label, 12, ui.Bold, colors.Muted)
 	title.Style.FlexGrow = 1
-	count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(areaFiles(p, area))) }, MaxLines: 1,
+	count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(areaFileCount(p, area)) }, MaxLines: 1,
 		Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: textStyle(colors.Muted)}
 	headerChildren := []core.Node{title, count}
 	if area == AreaUnstaged {
@@ -515,6 +572,17 @@ func subjectLength(message string) int {
 	return utf8.RuneCountInString(first)
 }
 
+// hasRecentCommitMessage reports whether the history has any non-empty commit
+// subject without allocating.
+func (v *View) hasRecentCommitMessage() bool {
+	for i := range v.repo.commits {
+		if strings.TrimSpace(v.repo.commits[i].Subject) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // recentCommitMessages returns up to limit unique non-empty commit messages
 // from the repository's history, newest first.
 func (v *View) recentCommitMessages(limit int) []Commit {
@@ -561,12 +629,12 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 			v.commitInputRef = nil
 		}
 	})
-	staged := func() int { return len(areaFiles(p, AreaStaged)) }
+	staged := func() int { return areaFileCount(p, AreaStaged) }
 	ready := func() bool {
 		return (staged() > 0 || v.amend) && strings.TrimSpace(v.messages[v.path]) != "" && v.canSync()
 	}
 	recentBtn := base.Button{Label: v.text("recent_commit_messages"), TestID: "recent-commit-messages",
-		Disabled: v.is(func() bool { return len(v.recentCommitMessages(1)) == 0 }),
+		Disabled: func() bool { v.track(); return !v.hasRecentCommitMessage() },
 		Style: core.Style{Width: core.Pt(22), Height: core.Pt(22), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 			CornerRadius: 5, FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
@@ -594,10 +662,13 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 			v.popup(cx, e.PagePosition, g.items)
 		},
 		Children: []core.Node{tintedIcon(lucide.Clock, 13, colors.Muted)}}
+	subjectLen := core.NewMemo(cx, func() int {
+		v.watch()
+		return subjectLength(v.messages[v.path])
+	})
 	subjectCount := core.Text{TestID: "commit-subject-count", MaxLines: 1,
 		ContentFunc: func() string {
-			v.watch()
-			n := subjectLength(v.messages[v.path])
+			n := subjectLen.Get()
 			if n == 0 {
 				return ""
 			}
@@ -605,8 +676,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		},
 		Style: core.Style{FontSize: 11, FontVariant: core.FontTabularNums, FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
-			v.watch()
-			n := subjectLength(v.messages[v.path])
+			n := subjectLen.Get()
 			switch {
 			case n > 72:
 				return core.Style{Color: colors.Danger(), FontWeight: ui.Bold}

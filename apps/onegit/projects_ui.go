@@ -115,17 +115,45 @@ func (s *settings) showToast(t ui.ToastContent) {
 	}
 }
 
+func writeBoolByte(b *strings.Builder, v bool) {
+	if v {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+}
+
 // sidebarKey says what the project sidebar's rows show, so it is built
 // again only when they change; the selected row follows on its own.
 func (s *settings) sidebarKey() string {
 	s.track()
 	var b strings.Builder
-	fmt.Fprint(&b, s.language(), s.values.ProjectParentDir, "\x00", s.stateProblem, "\x00", s.scanProblem, "\x00", s.projectRoot)
+	b.Grow(256)
+	b.WriteString(s.language())
+	b.WriteString(s.values.ProjectParentDir)
+	b.WriteByte(0)
+	b.WriteString(s.stateProblem)
+	b.WriteByte(0)
+	b.WriteString(s.scanProblem)
+	b.WriteByte(0)
+	b.WriteString(s.projectRoot)
 	s.walkAllProjects(func(n *projectNode) {
-		fmt.Fprint(&b, n.Path, n.Repository, n.Open, n.Missing, n.Pinned, n.Removed, n.Group, n.Icon, n.Emoji, s.projectIcons[n.Icon] != nil, ";")
+		b.WriteString(n.Path)
+		writeBoolByte(&b, n.Repository)
+		writeBoolByte(&b, n.Open)
+		writeBoolByte(&b, n.Missing)
+		writeBoolByte(&b, n.Pinned)
+		writeBoolByte(&b, n.Removed)
+		b.WriteString(n.Group)
+		b.WriteString(n.Icon)
+		b.WriteString(n.Emoji)
+		writeBoolByte(&b, s.projectIcons[n.Icon] != nil)
+		b.WriteByte(';')
 	})
 	for _, g := range s.projectGroups() {
-		fmt.Fprint(&b, g.ID, g.Name, ";")
+		b.WriteString(g.ID)
+		b.WriteString(g.Name)
+		b.WriteByte(';')
 	}
 	return b.String()
 }

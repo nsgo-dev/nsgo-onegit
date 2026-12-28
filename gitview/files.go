@@ -42,10 +42,12 @@ type filePane struct {
 	// worktree's unstaged and staged ones apart. open holds the open
 	// directories, and shown those already seen, which keep the expansion
 	// the user chose, while new ones open unless the pane browses.
-	tree  changeTree
-	lists [3]fileList
-	open  map[string]bool
-	shown map[string]bool
+	tree         changeTree
+	rootsAnyBuf  []any
+	childAnyKeys map[string][]any
+	lists        [3]fileList
+	open         map[string]bool
+	shown        map[string]bool
 	// file is the file shown, and before and after its versions the diff
 	// compares, which staging its lines picks from; text holds a browsed
 	// or conflicted file's contents and preview an image instead; note
@@ -123,6 +125,46 @@ func (p *filePane) roots(area Area) []string {
 		return p.tree.roots
 	}
 	return p.tree.children(areaKeys[area])
+}
+
+// rootsAny returns the top rows of area's list boxed as []any, cached on the
+// pane so repeated invalidations allocate nothing.
+func (p *filePane) rootsAny(area Area) []any {
+	if area == AreaAll {
+		if len(p.tree.roots) == 0 {
+			return nil
+		}
+		if len(p.rootsAnyBuf) != len(p.tree.roots) {
+			keys := make([]any, len(p.tree.roots))
+			for i, k := range p.tree.roots {
+				keys[i] = k
+			}
+			p.rootsAnyBuf = keys
+		}
+		return p.rootsAnyBuf
+	}
+	return p.childrenAny(areaKeys[area])
+}
+
+// childrenAny returns a directory's rows boxed as []any, cached on the pane.
+func (p *filePane) childrenAny(key string) []any {
+	children := p.tree.children(key)
+	if len(children) == 0 {
+		return nil
+	}
+	if p.childAnyKeys != nil {
+		if cached, ok := p.childAnyKeys[key]; ok {
+			return cached
+		}
+	} else {
+		p.childAnyKeys = make(map[string][]any, 16)
+	}
+	keys := make([]any, len(children))
+	for i, k := range children {
+		keys[i] = k
+	}
+	p.childAnyKeys[key] = keys
+	return keys
 }
 
 // rowDir is key's path relative to the worktree when its row is a
@@ -210,6 +252,10 @@ func (v *View) arrangeFiles(p *filePane) {
 		p.tree = newFlatChangeTree(p.changes.Files)
 	} else {
 		p.tree = newChangeTree(p.changes.Files)
+	}
+	p.rootsAnyBuf = nil
+	if p.childAnyKeys != nil {
+		clear(p.childAnyKeys)
 	}
 	shown := map[string]bool{}
 	for _, key := range p.tree.directories() {
@@ -512,19 +558,11 @@ func (v *View) fileList(cx *core.Scope, p *filePane, area Area, empty string) co
 	tree := ui.Tree{Label: v.text("files"), Selection: l.selection, Ref: l.ref, TestID: fmt.Sprint("files-", area), EstimatedSize: 26,
 		Roots: func() []any {
 			v.track()
-			var keys []any
-			for _, key := range p.roots(area) {
-				keys = append(keys, key)
-			}
-			return keys
+			return p.rootsAny(area)
 		},
 		Children: func(key any) []any {
 			v.track()
-			var keys []any
-			for _, k := range p.tree.children(key.(string)) {
-				keys = append(keys, k)
-			}
-			return keys
+			return p.childrenAny(key.(string))
 		},
 		Expanded: func(key any) bool { v.track(); return p.open[key.(string)] },
 		OnExpand: func(key any, open bool) {

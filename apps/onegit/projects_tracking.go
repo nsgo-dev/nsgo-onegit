@@ -62,8 +62,7 @@ func readRepoTracking(ctx context.Context, path string) (repoTracking, error) {
 		return repoTracking{}, err
 	}
 	statusOut := string(out)
-	tracking, detached, unborn, _, hasAB := parseStatusBranch(statusOut)
-	upstream := parseStatusUpstream(statusOut)
+	tracking, upstream, detached, unborn, _, hasAB := parseStatusBranchInfo(statusOut)
 	if !hasAB && !detached && !unborn {
 		revCtx, revCancel := context.WithTimeout(ctx, trackingTimeout)
 		defer revCancel()
@@ -205,6 +204,13 @@ func pickHostingRemote(remotes map[string]string, upstream string) (provider, we
 // parseStatusBranch extracts branch tracking metadata from
 // `git status --porcelain=v2 --branch -z`.
 func parseStatusBranch(output string) (tracking repoTracking, detached, unborn, hasUpstream, hasAB bool) {
+	tracking, _, detached, unborn, hasUpstream, hasAB = parseStatusBranchInfo(output)
+	return tracking, detached, unborn, hasUpstream, hasAB
+}
+
+// parseStatusBranchInfo extracts branch tracking metadata and upstream name
+// from `git status --porcelain=v2 --branch -z` in a single pass.
+func parseStatusBranchInfo(output string) (tracking repoTracking, upstream string, detached, unborn, hasUpstream, hasAB bool) {
 	rem := output
 	for len(rem) > 0 {
 		var entry string
@@ -231,6 +237,7 @@ func parseStatusBranch(output string) (tracking repoTracking, detached, unborn, 
 			}
 		case strings.HasPrefix(line, "branch.upstream "):
 			hasUpstream = true
+			upstream = strings.TrimSpace(line[len("branch.upstream "):])
 		case strings.HasPrefix(line, "branch.ab "):
 			ab := strings.TrimSpace(line[len("branch.ab "):])
 			aStr, bStr, ok := strings.Cut(ab, " ")
@@ -247,7 +254,7 @@ func parseStatusBranch(output string) (tracking repoTracking, detached, unborn, 
 			}
 		}
 	}
-	return tracking, detached, unborn, hasUpstream, hasAB
+	return tracking, upstream, detached, unborn, hasUpstream, hasAB
 }
 
 // resolveWorktreePath returns worktreePath if it exists as a directory on

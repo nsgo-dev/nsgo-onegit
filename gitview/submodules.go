@@ -63,16 +63,28 @@ func (g Git) submoduleURLs(top string) map[string]string {
 // parseGitmodulesConfig parses `git config --file .gitmodules --get-regexp`
 // output into a map from submodule path to URL.
 func parseGitmodulesConfig(out string) map[string]string {
-	paths := map[string]string{}
-	urls := map[string]string{}
-	for line := range strings.Lines(out) {
-		line = strings.TrimRight(line, "\r\n")
+	if out == "" {
+		return map[string]string{}
+	}
+	est := max(4, strings.Count(out, "\n")/2+1)
+	paths := make(map[string]string, est)
+	urls := make(map[string]string, est)
+	for rem := out; len(rem) > 0; {
+		var line string
+		if idx := strings.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, ""
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
 		key, val, ok := strings.Cut(line, " ")
 		if !ok || !strings.HasPrefix(key, "submodule.") {
 			continue
 		}
-		rest := strings.TrimPrefix(key, "submodule.")
-		dot := strings.LastIndex(rest, ".")
+		rest := key[len("submodule."):]
+		dot := strings.LastIndexByte(rest, '.')
 		if dot <= 0 {
 			continue
 		}
@@ -84,7 +96,7 @@ func parseGitmodulesConfig(out string) map[string]string {
 			urls[name] = val
 		}
 	}
-	byPath := map[string]string{}
+	byPath := make(map[string]string, len(paths))
 	for name, p := range paths {
 		if u, ok := urls[name]; ok {
 			byPath[p] = u
@@ -96,9 +108,22 @@ func parseGitmodulesConfig(out string) map[string]string {
 // parseSubmoduleStatus parses the output of `git submodule status`,
 // attaching URLs from urls keyed by submodule path.
 func parseSubmoduleStatus(out string, urls map[string]string) []Submodule {
-	var list []Submodule
-	for line := range strings.Lines(out) {
-		line = strings.TrimRight(line, "\r\n")
+	if out == "" {
+		return nil
+	}
+	list := make([]Submodule, 0, strings.Count(out, "\n")+1)
+	sorted := true
+	prevPath := ""
+	for rem := out; len(rem) > 0; {
+		var line string
+		if idx := strings.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, ""
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
 		if len(line) < 2 {
 			continue
 		}
@@ -115,16 +140,22 @@ func parseSubmoduleStatus(out string, urls map[string]string) []Submodule {
 		default:
 			continue
 		}
-		rest := strings.TrimSpace(line[1:])
+		rest := trimSpaceStringFast(line[1:])
 		commit, tail, ok := strings.Cut(rest, " ")
 		if !ok || commit == "" || tail == "" {
 			continue
 		}
 		relPath, desc := tail, ""
-		if idx := strings.LastIndex(tail, " ("); idx > 0 && strings.HasSuffix(tail, ")") {
-			relPath = tail[:idx]
-			desc = strings.TrimSuffix(tail[idx+2:], ")")
+		if len(tail) > 3 && tail[len(tail)-1] == ')' {
+			if idx := strings.LastIndex(tail, " ("); idx > 0 {
+				relPath = tail[:idx]
+				desc = tail[idx+2 : len(tail)-1]
+			}
 		}
+		if sorted && prevPath != "" && relPath < prevPath {
+			sorted = false
+		}
+		prevPath = relPath
 		list = append(list, Submodule{
 			Path:     relPath,
 			Commit:   commit,
@@ -133,7 +164,9 @@ func parseSubmoduleStatus(out string, urls map[string]string) []Submodule {
 			State:    state,
 		})
 	}
-	slices.SortFunc(list, func(a, b Submodule) int { return strings.Compare(a.Path, b.Path) })
+	if !sorted {
+		slices.SortFunc(list, func(a, b Submodule) int { return strings.Compare(a.Path, b.Path) })
+	}
 	return list
 }
 

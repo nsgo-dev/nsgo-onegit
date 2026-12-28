@@ -14,15 +14,26 @@ func (v *View) SetLanguage(tag string) {
 	}
 }
 
+func isChineseLang(tag string) bool {
+	return len(tag) >= 2 && (tag[0]|0x20) == 'z' && (tag[1]|0x20) == 'h'
+}
+
 // text is the view's string for key in the chosen language.
-func (v *View) text(key string) string { return v.textf(key, nil) }
+func (v *View) text(key string) string {
+	if isChineseLang(v.opts.Language) {
+		if s, ok := chinese[key]; ok {
+			return s
+		}
+	}
+	return english[key]
+}
 
 // textf is the view's string for key with its {Name} placeholders filled in
 // from args. A Chinese language picks the Chinese strings, and a Count of
 // one picks a key's singular form.
 func (v *View) textf(key string, args map[string]any) string {
 	table := english
-	if strings.HasPrefix(strings.ToLower(v.opts.Language), "zh") {
+	if isChineseLang(v.opts.Language) {
 		table = chinese
 	}
 	s, ok := table[key]

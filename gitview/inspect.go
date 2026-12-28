@@ -153,6 +153,7 @@ var (
 	blamePrefixAuthor     = []byte("author ")
 	blamePrefixAuthorMail = []byte("author-mail ")
 	blamePrefixAuthorTime = []byte("author-time ")
+	blameTabLine          = []byte("\n\t")
 )
 
 // Blame attributes each line of file, relative to the worktree at path, to
@@ -177,11 +178,13 @@ func parseBlame(out []byte) []BlameLine {
 	}
 	type cachedCommit struct {
 		hash, short, author, email string
+		hasAuthor, hasEmail        bool
 		hasDate                    bool
+		complete                   bool
 		rawTime                    int64
 		date                       time.Time
 	}
-	est := bytes.Count(out, []byte("\n\t"))
+	est := bytes.Count(out, blameTabLine)
 	if len(out) > 0 && out[0] == '\t' {
 		est++
 	}
@@ -213,31 +216,36 @@ func parseBlame(out []byte) []BlameLine {
 			textBuf.Write(line[1:])
 			textOffsets = append(textOffsets, textBuf.Len())
 			lines = append(lines, current)
+			if curCache != nil && curCache.hasAuthor && curCache.hasEmail && curCache.hasDate {
+				curCache.complete = true
+			}
 			continue
 		}
 		if c0 == 'a' {
 			switch {
 			case bytes.HasPrefix(line, blamePrefixAuthor):
 				val := line[len(blamePrefixAuthor):]
-				if curCache != nil && curCache.author != "" && stringEqualBytes(curCache.author, val) {
+				if curCache != nil && curCache.hasAuthor && stringEqualBytes(curCache.author, val) {
 					current.Author = curCache.author
 				} else {
 					s := string(val)
 					current.Author = s
-					if curCache != nil && curCache.author == "" {
+					if curCache != nil && !curCache.hasAuthor {
 						curCache.author = s
+						curCache.hasAuthor = true
 					}
 				}
 				continue
 			case bytes.HasPrefix(line, blamePrefixAuthorMail):
 				val := bytes.Trim(line[len(blamePrefixAuthorMail):], "<>")
-				if curCache != nil && curCache.email != "" && stringEqualBytes(curCache.email, val) {
+				if curCache != nil && curCache.hasEmail && stringEqualBytes(curCache.email, val) {
 					current.AuthorEmail = curCache.email
 				} else {
 					s := string(val)
 					current.AuthorEmail = s
-					if curCache != nil && curCache.email == "" {
+					if curCache != nil && !curCache.hasEmail {
 						curCache.email = s
+						curCache.hasEmail = true
 					}
 				}
 				continue
@@ -263,14 +271,55 @@ func parseBlame(out []byte) []BlameLine {
 		if !((c0 >= '0' && c0 <= '9') || (c0 >= 'a' && c0 <= 'f') || c0 == ' ') {
 			continue
 		}
-		if hashBytes, ok := blameHeaderHash(line); ok {
-			c := commits[string(hashBytes)]
+		var c *cachedCommit
+		if curCache != nil && len(line) >= len(curCache.hash)+6 && line[len(curCache.hash)] == ' ' && stringEqualBytes(curCache.hash, line[:len(curCache.hash)]) {
+			c = curCache
+		} else if hashBytes, ok := blameHeaderHash(line); ok {
+			c = commits[string(hashBytes)]
 			if c == nil {
 				h := string(hashBytes)
 				c = &cachedCommit{hash: h, short: shortHash(h)}
 				commits[h] = c
 			}
+		}
+		if c != nil {
 			curCache = c
+			if c.complete {
+				// Fast path: metadata for this commit is already cached, so
+				// skip directly to the '\t' source line terminating this block.
+				current = BlameLine{
+					Hash:        c.hash,
+					Short:       c.short,
+					Author:      c.author,
+					AuthorEmail: c.email,
+					Date:        c.date,
+				}
+				var src []byte
+				if len(rem) > 0 && rem[0] == '\t' {
+					rem = rem[1:]
+					if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+						src, rem = rem[:nl], rem[nl+1:]
+					} else {
+						src, rem = rem, nil
+					}
+				} else if idx := bytes.Index(rem, blameTabLine); idx >= 0 {
+					rem = rem[idx+2:]
+					if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+						src, rem = rem[:nl], rem[nl+1:]
+					} else {
+						src, rem = rem, nil
+					}
+				} else {
+					continue
+				}
+				if len(src) > 0 && src[len(src)-1] == '\r' {
+					src = src[:len(src)-1]
+				}
+				textBuf.Write(src)
+				textOffsets = append(textOffsets, textBuf.Len())
+				lines = append(lines, current)
+				continue
+			}
 			current = BlameLine{Hash: c.hash, Short: c.short}
 		}
 	}

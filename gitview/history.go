@@ -293,6 +293,16 @@ func (v *View) stepMatch(back bool) {
 	v.showMatch()
 }
 
+func isHexLower(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0 && len(s) <= 64
+}
+
 // searchCommits returns the indexes of commits whose subject, message,
 // author, co-author, hash or refs contain query, ignoring case, or nil for
 // an empty query.
@@ -303,18 +313,25 @@ func searchCommits(commits []Commit, query string) []int {
 	}
 	ascii := isASCII(query)
 	hasNewline := strings.IndexByte(query, '\n') >= 0
-	matches := []int{}
+	canBeHash := ascii && isHexLower(query)
+	var matches []int
 	for i := range commits {
 		c := &commits[i]
-		if strings.HasPrefix(c.Hash, query) ||
+		if (canBeHash && strings.HasPrefix(c.Hash, query)) ||
 			containsFoldPrepared(c.Subject, query, ascii) ||
 			containsFoldPrepared(c.Body, query, ascii) ||
 			containsFoldPrepared(c.Author, query, ascii) ||
 			containsFoldPrepared(c.AuthorEmail, query, ascii) ||
 			coAuthorsMatch(c.CoAuthors, query, ascii) ||
 			refsMatch(c.Refs, query, ascii, hasNewline) {
+			if matches == nil {
+				matches = make([]int, 0, min(len(commits)-i, 64))
+			}
 			matches = append(matches, i)
 		}
+	}
+	if matches == nil {
+		return []int{}
 	}
 	return matches
 }
@@ -729,16 +746,12 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	h := &v.history
 	colors := ui.ColorsOf(cx)
 	type look struct {
-		hash, upstream string
-		refs           []string
-		column         int
-		bisect         string
-		worktreeMask   uint64
-		rows           rowLayout
-	}
-	type authorKey struct {
-		author, email string
-		coAuthors     []Person
+		upstream     string
+		refs         []string
+		column       int
+		bisect       string
+		worktreeMask uint64
+		rows         rowLayout
 	}
 	rows := core.NewMemo(cx, func() rowLayout {
 		v.track()
@@ -755,10 +768,13 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	pills := core.NewMemoFunc(cx, func() look {
 		c := at()
 		bisect := ""
-		if v.repo.bisect.Bad[c.Hash] {
+		if len(v.repo.bisect.Bad) > 0 && v.repo.bisect.Bad[c.Hash] {
 			bisect = "bad"
-		} else if v.repo.bisect.Good[c.Hash] {
+		} else if len(v.repo.bisect.Good) > 0 && v.repo.bisect.Good[c.Hash] {
 			bisect = "good"
+		}
+		if len(c.Refs) == 0 && bisect == "" {
+			return look{}
 		}
 		// Which branches here a worktree has checked out decides their marks.
 		var mask uint64
@@ -770,10 +786,13 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 				}
 			}
 		}
-		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: c.Refs, column: item().Row.Column, bisect: bisect,
+		return look{upstream: v.tracking.Upstream, refs: c.Refs, column: item().Row.Column, bisect: bisect,
 			worktreeMask: mask, rows: rows.Get()}
 	}, func(a, b look) bool {
-		return a.hash == b.hash && a.upstream == b.upstream && a.column == b.column &&
+		if len(a.refs) == 0 && len(b.refs) == 0 && a.bisect == "" && b.bisect == "" {
+			return true
+		}
+		return a.upstream == b.upstream && a.column == b.column &&
 			a.bisect == b.bisect && a.worktreeMask == b.worktreeMask && a.rows == b.rows &&
 			slices.Equal(a.refs, b.refs)
 	})
@@ -789,18 +808,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		return core.Text{ContentFunc: fn, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
 			Style: core.Style{FontSize: 12, Width: core.Pt(width), FlexShrink: core.NoShrink}.Merge(style)}
 	}
-	author := core.NewMemoFunc(cx, func() authorKey {
-		c := at()
-		return authorKey{author: c.Author, email: c.AuthorEmail, coAuthors: c.CoAuthors}
-	}, func(a, b authorKey) bool {
-		return a.author == b.author && a.email == b.email && slices.Equal(a.coAuthors, b.coAuthors)
-	})
-	avatarNode := core.Dynamic(func(cx *core.Scope) core.Node {
-		author.Get()
-		var node core.Node
-		cx.Untrack(func() { node = v.avatarStack(cx, at(), 16) })
-		return node
-	})
+	avatarNode := v.reactiveAvatarStack(cx, at, 16)
 	date := func() string { return formatCommitDate(at().AuthorDate) }
 	dateNode := func() core.Node {
 		return mutedText(date, 112, core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums})
@@ -882,9 +890,16 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 				}
 				return core.Style{MinWidth: core.Pt(120)}
 			},
-			Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
-				return tintedIcon(lucide.CornerDownLeft, 12, colors.Faint)
-			}}}},
+			Children: []core.Node{subject, core.Icon{
+				SVG:   lucide.CornerDownLeft(),
+				Style: core.Style{Width: core.Pt(12), Height: core.Pt(12), FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					if at().Body == "" {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{Color: colors.Faint()}
+				},
+			}}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := rows.Get()
 			var node core.Node
@@ -930,37 +945,66 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 	return pills
 }
 
+// refDisplayName returns the display name of a commit decoration, or "" if
+// it is a remote HEAD alias that is not shown.
+func refDisplayName(ref string) (string, bool) {
+	switch {
+	case strings.HasPrefix(ref, "tag: "):
+		return ref[len("tag: "):], true
+	case isHeadRef(ref):
+		return strings.TrimPrefix(ref, "HEAD -> "), true
+	case strings.HasSuffix(ref, "/HEAD"):
+		return "", false
+	default:
+		return ref, true
+	}
+}
+
 // narrowRefPills labels the ref that matters most at a commit, the checkout's
 // if it is among them, and counts the others, whose names show on hover.
 func (v *View) narrowRefPills(cx *core.Scope, refs []string, upstream string, column int) []core.Node {
 	colors := ui.ColorsOf(cx)
 	head := slices.IndexFunc(refs, isHeadRef)
-	if head > 0 {
-		refs = slices.Concat(refs[head:head+1], refs[:head], refs[head+1:])
-	}
 	var first core.View
-	var names []string
-	for _, ref := range refs {
-		if pill, name, ok := v.refPill(cx, ref, upstream, column, head >= 0); ok {
-			if len(names) == 0 {
+	var firstName string
+	var others []string
+	visit := func(ref string) {
+		if firstName == "" {
+			if pill, name, ok := v.refPill(cx, ref, upstream, column, head >= 0); ok {
 				first = pill
+				firstName = name
 			}
-			names = append(names, name)
+			return
+		}
+		if name, ok := refDisplayName(ref); ok {
+			others = append(others, name)
 		}
 	}
-	if len(names) == 0 {
+	if head > 0 {
+		visit(refs[head])
+		for i, ref := range refs {
+			if i != head {
+				visit(ref)
+			}
+		}
+	} else {
+		for _, ref := range refs {
+			visit(ref)
+		}
+	}
+	if firstName == "" {
 		return nil
 	}
 	first.Style.MaxWidth = core.Pt(140)
-	if utf8.RuneCountInString(names[0]) > 6 {
+	if utf8.RuneCountInString(firstName) > 6 {
 		first.Style.FlexShrink, first.Style.MinWidth = core.Shrink(1), core.Pt(64)
 	}
 	pills := []core.Node{first}
-	if more := len(names) - 1; more > 0 {
+	if more := len(others); more > 0 {
 		count := styledText("+"+strconv.Itoa(more), 11, ui.Regular, colors.Muted)
 		count.MaxLines = 1
-		others := strings.Join(names[1:], "\n")
-		pills = append(pills, ui.Tooltip{TestID: "commit-more-refs", TextFunc: func() string { return others },
+		tip := strings.Join(others, "\n")
+		pills = append(pills, ui.Tooltip{TestID: "commit-more-refs", TextFunc: func() string { return tip },
 			Style:   core.Style{FlexShrink: core.NoShrink},
 			Trigger: core.View{Style: core.Style{Height: core.Pt(18), JustifyContent: core.JustifyCenter}, Children: []core.Node{count}}})
 	}
@@ -1283,28 +1327,35 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 	if len(commit.Refs) > 0 {
 		nodes = append(nodes, field(v.text("commit_refs"), v.refPills(cx, commit.Refs, v.tracking.Upstream, column)...))
 	}
-	fullMsg := commit.Subject
-	if commit.Body != "" {
-		fullMsg += "\n\n" + commit.Body
-	}
-	if links := hosting.FindLinks(fullMsg, v.effectiveIssueRules()); len(links) > 0 {
-		var chips []core.Node
-		seen := map[string]bool{}
-		for _, link := range links {
-			key := link.Label + "\x00" + link.URL
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			l := link
-			chips = append(chips, ui.Button{
-				Text: l.Label, Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
-				TestID:  "issue-link-" + l.Label,
-				OnPress: func() { v.openURL(cx, l.URL) },
-			})
+	if rules := v.effectiveIssueRules(); len(rules) > 0 {
+		fullMsg := commit.Subject
+		if commit.Body != "" {
+			fullMsg += "\n\n" + commit.Body
 		}
-		if len(chips) > 0 {
-			nodes = append(nodes, field(v.text("commit_issues"), chips...))
+		if links := hosting.FindLinks(fullMsg, rules); len(links) > 0 {
+			chips := make([]core.Node, 0, len(links))
+			var seen map[string]bool
+			if len(links) > 1 {
+				seen = make(map[string]bool, len(links))
+			}
+			for _, link := range links {
+				if seen != nil {
+					key := link.Label + "\x00" + link.URL
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+				}
+				l := link
+				chips = append(chips, ui.Button{
+					Text: l.Label, Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
+					TestID:  "issue-link-" + l.Label,
+					OnPress: func() { v.openURL(cx, l.URL) },
+				})
+			}
+			if len(chips) > 0 {
+				nodes = append(nodes, field(v.text("commit_issues"), chips...))
+			}
 		}
 	}
 	return core.View{
