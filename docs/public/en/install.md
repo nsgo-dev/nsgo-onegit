@@ -14,10 +14,10 @@ On a Mac with [Go](https://go.dev/dl/) 1.27.5 or later and Xcode, clone the repo
 ```sh
 git clone https://github.com/nsgo-dev/nsgo-onegit.git
 cd nsgo-onegit
-GOWORK=off go tool nsgo build apps/onegit
+GOWORK=off go tool nsgo build -sign - apps/onegit
 ```
 
-The build writes installers for macOS (Apple silicon and Intel), Windows and Linux (x64 and Arm64) into `apps/onegit/dist/releases`:
+`-sign -` signs the macOS app ad hoc; without it the app stays unsigned. The build writes installers for macOS (Apple silicon and Intel), Windows and Linux (x64 and Arm64) into `apps/onegit/dist/releases`:
 
 | System | Installer |
 | --- | --- |

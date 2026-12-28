@@ -71,12 +71,12 @@ gofmt -l .
 GOWORK=off go tool nsgo check apps/onegit
 GOWORK=off go tool nsgo test
 GOWORK=off go test -race ./...
-GOWORK=off go tool nsgo build apps/onegit
+GOWORK=off go tool nsgo build -sign - apps/onegit
 ```
 
 Tests are headless and never open windows or native dialogs. The directory, icon and save pickers, the look of each screen, packaging and the app icon need manual review.
 
-`go tool nsgo build apps/onegit` makes every target [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. Installers land in `apps/onegit/dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages.
+`go tool nsgo build -sign - apps/onegit` makes every target [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. `-sign -` signs the macOS app ad hoc; without it the app stays unsigned. Installers land in `apps/onegit/dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for working rules. Release notes live in [CHANGELOG.md](CHANGELOG.md), and unreleased change notes in [changelog.d/](changelog.d/README.md).
 
