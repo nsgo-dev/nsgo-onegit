@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func TestSubmodulesParseAndUI(t *testing.T) {
@@ -192,6 +194,19 @@ func TestActivityLogAndDialog(t *testing.T) {
 	app.ChoosePopup("Activity Log…")
 	app.WaitFor("id:activity-dialog", time.Second)
 	app.WaitFor("id:activity-output", time.Second)
+	id := v.activity.Start("tabs", "tabs", repo, nil)
+	v.activity.AppendOutput(id, "\tindented\n")
+	v.activity.Finish(id, ActivityOK, "")
+	v.activityUI.selected = id
+	v.invalidate()
+	app.Settle()
+	output := app.Find("id:activity-output")
+	checkTabs(t, output)
+	app.SelectText("id:activity-output", core.Bounds{Size: output.Frame.Size})
+	app.Key("mod+c")
+	if app.Clipboard != "\tindented\n" {
+		t.Fatalf("copied %q, want its tab kept", app.Clipboard)
+	}
 	app.Press("id:activity-clear")
 	if len(v.activity.Entries()) != 0 {
 		t.Fatal("expected activity entries cleared")
@@ -281,17 +296,17 @@ func TestConflictResolverAndExternalTools(t *testing.T) {
 
 	// Real merge conflict + external diff & merge callback tests.
 	repo := testRepo(t)
-	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("head1\nbaseA\nm1\nm2\nm3\nm4\nbaseB\ntail\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("\thead1\nbaseA\nm1\nm2\nm3\nm4\nbaseB\ntail\n"), 0o644)
 	os.WriteFile(filepath.Join(repo, "other.txt"), []byte("orig\n"), 0o644)
 	git(t, repo, "add", ".")
 	git(t, repo, "commit", "-q", "-m", "base")
 
 	git(t, repo, "checkout", "-q", "-b", "feature")
-	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("head1\ntheirsA\nm1\nm2\nm3\nm4\ntheirsB\ntail\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("\thead1\ntheirsA\nm1\nm2\nm3\nm4\ntheirsB\ntail\n"), 0o644)
 	git(t, repo, "commit", "-q", "-am", "feature change")
 
 	git(t, repo, "checkout", "-q", "main")
-	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("head1\noursA\nm1\nm2\nm3\nm4\noursB\ntail\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("\thead1\n\toursA\nm1\nm2\nm3\nm4\noursB\ntail\n"), 0o644)
 	git(t, repo, "commit", "-q", "-am", "main change")
 
 	// Start conflicted merge (expected non-zero exit).
@@ -341,6 +356,16 @@ func TestConflictResolverAndExternalTools(t *testing.T) {
 	wait(func() bool { return v.conflictResolver.open && !v.conflictResolver.loading })
 	app.WaitFor("id:conflict-ours-0", time.Second)
 	app.Press("id:conflict-ours-0")
+	dialog := "id:conflict-resolver-dialog >> "
+	app.WaitFor(dialog+"text:Result", time.Second)
+	checkTabs(t, app.Find(dialog+"text:/^\\thead1$/"))
+	sides := app.Query(dialog + "text:/^\\toursA$/")
+	if len(sides) != 2 {
+		t.Fatalf("%d texts show our side, want it and the result", len(sides))
+	}
+	for _, side := range sides {
+		checkTabs(t, side)
+	}
 	app.Press("id:conflict-both-1")
 	app.Press("id:conflict-resolver-dialog >> id:confirm")
 	wait(func() bool {
@@ -351,7 +376,7 @@ func TestConflictResolverAndExternalTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFinal := "head1\noursA\nm1\nm2\nm3\nm4\noursB\ntheirsB\ntail\n"
+	wantFinal := "\thead1\n\toursA\nm1\nm2\nm3\nm4\noursB\ntheirsB\ntail\n"
 	if string(finalData) != wantFinal {
 		t.Fatalf("resolved a.txt:\ngot:  %q\nwant: %q", string(finalData), wantFinal)
 	}

@@ -202,7 +202,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							StyleFunc: func() core.Style {
 								return core.Style{Background: ui.Alpha(colors.Text(), 0.03)}
 							},
-							Children: []core.Node{core.Text{Content: trimmed, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Muted)}},
+							Children: []core.Node{codeText(trimmed, colors.Muted)},
 						})
 						continue
 					}
@@ -236,6 +236,8 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 						if display == "" {
 							display = v.text("conflict_empty_side")
 						}
+						text := codeText(display, colors.Text)
+						text.Selectable = core.SelectableOn
 						return core.View{
 							Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Padding: core.All(8), CornerRadius: 6, BorderWidth: 1, Gap: 4},
 							StyleFunc: func() core.Style {
@@ -243,7 +245,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							},
 							Children: []core.Node{
 								line(title, 11, ui.Bold, tint),
-								core.Text{Content: display, Selectable: core.SelectableOn, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text)},
+								text,
 							},
 						}
 					}
@@ -269,7 +271,7 @@ func (v *View) conflictResolverDialogView(cx *core.Scope) core.Node {
 							},
 							Children: []core.Node{
 								line(v.text("conflict_result_label"), 11, ui.Bold, colors.Muted),
-								core.Text{Content: preview, Style: core.Style{FontFamily: ui.Mono, FontSize: 11.5}, StyleFunc: textStyle(colors.Text)},
+								codeText(preview, colors.Text),
 							},
 						})
 					}

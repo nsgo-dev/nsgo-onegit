@@ -231,7 +231,7 @@ func TestViewFileHistoryAndBlame(t *testing.T) {
 	repo := testRepo(t)
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("2\n"), 0644)
 	git(t, repo, "commit", "-q", "-am", "second")
-	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("3\n"), 0644)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("\t3\n"), 0644)
 	v, app, wait := startView(t, Options{})
 	v.SetPath(repo)
 	wait(func() bool { return !v.Loading() && v.current.loaded && !v.current.loading })
@@ -245,7 +245,7 @@ func TestViewFileHistoryAndBlame(t *testing.T) {
 	app.ChoosePopup("Blame…")
 	wait(func() bool { return !v.blame.loading })
 	app.WaitFor("text:Blame of a.txt", time.Second)
-	app.WaitFor("id:blame >> text:/^3$/", time.Second)
+	app.WaitFor("id:blame >> text:/^    3$/", time.Second)
 }
 
 func TestViewSearchesHistory(t *testing.T) {
