@@ -14,10 +14,10 @@ Onegit 还没有可下载的发布版本。仓库中已经打了版本标签，�
 ```sh
 git clone https://github.com/nsgo-dev/nsgo-onegit.git
 cd nsgo-onegit
-GOWORK=off go tool nsgo build apps/onegit
+GOWORK=off go tool nsgo build -sign - apps/onegit
 ```
 
-构建会把 macOS（Apple 芯片与 Intel）、Windows 和 Linux（x64 与 Arm64）的安装包写入 `apps/onegit/dist/releases`：
+`-sign -` 对 macOS 应用做临时（ad hoc）签名，不加则不签名。构建会把 macOS（Apple 芯片与 Intel）、Windows 和 Linux（x64 与 Arm64）的安装包写入 `apps/onegit/dist/releases`：
 
 | 系统 | 安装包 |
 | --- | --- |

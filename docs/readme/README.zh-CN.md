@@ -71,12 +71,12 @@ gofmt -l .
 GOWORK=off go tool nsgo check apps/onegit
 GOWORK=off go tool nsgo test
 GOWORK=off go test -race ./...
-GOWORK=off go tool nsgo build apps/onegit
+GOWORK=off go tool nsgo build -sign - apps/onegit
 ```
 
 测试均为无界面运行，不会打开窗口或原生对话框。目录、图标与保存选择器、各界面外观、打包与应用图标需人工检查。
 
-`go tool nsgo build apps/onegit` 构建 [apps/onegit/nsgo.yaml](../../apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。
+`go tool nsgo build -sign - apps/onegit` 构建 [apps/onegit/nsgo.yaml](../../apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。`-sign -` 对 macOS 应用做临时（ad hoc）签名，不加则不签名。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。
 
 修改代码前先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作规则见 [AGENTS.md](../../AGENTS.md)。发布说明见 [CHANGELOG.md](../../CHANGELOG.md)，未发布变更记录见 [changelog.d/](../../changelog.d/README.md)。
 
