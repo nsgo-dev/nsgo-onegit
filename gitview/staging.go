@@ -44,32 +44,49 @@ const (
 // as the diff counts them, so a \r stays with its line.
 func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte {
 	a, b := bytes.Split(old, []byte("\n")), bytes.Split(new, []byte("\n"))
-	var out [][]byte
+	out := make([]byte, 0, max(len(old), len(new)))
+	first := true
+	appendLine := func(line []byte) {
+		if !first {
+			out = append(out, '\n')
+		}
+		first = false
+		out = append(out, line...)
+	}
 	at := 0
 	for _, h := range lineHunks(a, b) {
-		out = append(out, a[at:h.OldStart]...)
+		for i := at; i < h.OldStart; i++ {
+			appendLine(a[i])
+		}
 		for i := h.OldStart; i < h.OldEnd; i++ {
 			if !take(sideOld, i) {
-				out = append(out, a[i])
+				appendLine(a[i])
 			}
 		}
 		for i := h.NewStart; i < h.NewEnd; i++ {
 			if take(sideNew, i) {
-				out = append(out, b[i])
+				appendLine(b[i])
 			}
 		}
 		at = h.OldEnd
 	}
-	out = append(out, a[at:]...)
-	return bytes.Join(out, []byte("\n"))
+	for i := at; i < len(a); i++ {
+		appendLine(a[i])
+	}
+	return out
 }
 
 // inRegion reports whether line of side is one of r's.
 func inRegion(r diff.Region, side diffSide, line int) bool {
+	lines := r.New
 	if side == sideOld {
-		return slices.Contains(r.Old, line)
+		lines = r.Old
 	}
-	return slices.Contains(r.New, line)
+	if len(lines) >= 16 && slices.IsSorted(lines) {
+		_, ok := slices.BinarySearch(lines, line)
+		return ok
+	}
+	return slices.Contains(lines, line)
 }
 
 // stagingText is the index version of the shown file after staging the

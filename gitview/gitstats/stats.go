@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -161,18 +162,35 @@ type authorAccum struct {
 }
 
 type logAggregator struct {
-	stats   RepoStats
-	authors map[string]*authorAccum
-	months  map[uint32]int
-	keyBuf  []byte
+	stats          RepoStats
+	authors        map[string]*authorAccum
+	months         map[uint32]int
+	keyBuf         []byte
+	lastRawAuthor  []byte
+	lastAuthor     *authorAccum
+	hasLastMonth   bool
+	lastMonthKey   uint32
+	lastMonthCount int
+	hasFirst       bool
+	firstUnix      int64
+	firstNsec      int32
+	lastUnix       int64
+	lastNsec       int32
 }
 
 func newLogAggregator() logAggregator {
 	return logAggregator{
-		authors: make(map[string]*authorAccum, 16),
-		months:  make(map[uint32]int, 16),
-		keyBuf:  make([]byte, 0, 64),
+		authors:       make(map[string]*authorAccum, 16),
+		months:        make(map[uint32]int, 16),
+		keyBuf:        make([]byte, 0, 64),
+		lastRawAuthor: make([]byte, 0, 64),
 	}
+}
+
+var statsReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 32*1024)
+	},
 }
 
 var statsFixedZones [2880]atomic.Pointer[time.Location]
@@ -211,11 +229,65 @@ func daysInMonth(year, month int) int {
 	}
 }
 
-func parseRFC3339Bytes(b []byte) (time.Time, int, time.Month, error) {
+// civilDaysFromEpoch returns the number of days since 1970-01-01 (Howard Hinnant's algorithm).
+func civilDaysFromEpoch(y, m, d int) int64 {
+	if m <= 2 {
+		y--
+	}
+	era := y / 400
+	if y < 0 && y%400 != 0 {
+		era--
+	}
+	yoe := y - era*400
+	mp := m - 3
+	if mp < 0 {
+		mp += 12
+	}
+	doy := (153*mp+2)/5 + d - 1
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	return int64(era)*146097 + int64(doe) - 719468
+}
+
+type parsedCommitTime struct {
+	unixSec   int64
+	nsec      int32
+	year      int
+	month     int
+	weekday   int
+	hour      int
+	offsetMin int
+	fallback  time.Time
+	hasTime   bool
+}
+
+func (p parsedCommitTime) toTime() time.Time {
+	if p.hasTime {
+		return p.fallback
+	}
+	loc := time.UTC
+	if p.offsetMin != 0 {
+		loc = statsFixedZone(p.offsetMin)
+	}
+	return time.Unix(p.unixSec, int64(p.nsec)).In(loc)
+}
+
+func parseRFC3339FastStats(b []byte) (parsedCommitTime, error) {
 	n := len(b)
 	if (n != 20 && n != 25) || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
 		ts, err := time.Parse(time.RFC3339, string(b))
-		return ts, ts.Year(), ts.Month(), err
+		if err != nil {
+			return parsedCommitTime{}, err
+		}
+		return parsedCommitTime{
+			unixSec:  ts.Unix(),
+			nsec:     int32(ts.Nanosecond()),
+			year:     ts.Year(),
+			month:    int(ts.Month()),
+			weekday:  int(ts.Weekday()),
+			hour:     ts.Hour(),
+			fallback: ts,
+			hasTime:  true,
+		}, nil
 	}
 	y1, ok1 := parse2Bytes(b[0], b[1])
 	y2, ok2 := parse2Bytes(b[2], b[3])
@@ -226,20 +298,55 @@ func parseRFC3339Bytes(b []byte) (time.Time, int, time.Month, error) {
 	sec, ok7 := parse2Bytes(b[17], b[18])
 	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
 		ts, err := time.Parse(time.RFC3339, string(b))
-		return ts, ts.Year(), ts.Month(), err
+		if err != nil {
+			return parsedCommitTime{}, err
+		}
+		return parsedCommitTime{
+			unixSec:  ts.Unix(),
+			nsec:     int32(ts.Nanosecond()),
+			year:     ts.Year(),
+			month:    int(ts.Month()),
+			weekday:  int(ts.Weekday()),
+			hour:     ts.Hour(),
+			fallback: ts,
+			hasTime:  true,
+		}, nil
 	}
 	year := y1*100 + y2
 	if mon < 1 || mon > 12 || day < 1 || day > daysInMonth(year, mon) || hour > 23 || min > 59 || sec > 59 {
 		ts, err := time.Parse(time.RFC3339, string(b))
-		return ts, ts.Year(), ts.Month(), err
+		if err != nil {
+			return parsedCommitTime{}, err
+		}
+		return parsedCommitTime{
+			unixSec:  ts.Unix(),
+			nsec:     int32(ts.Nanosecond()),
+			year:     ts.Year(),
+			month:    int(ts.Month()),
+			weekday:  int(ts.Weekday()),
+			hour:     ts.Hour(),
+			fallback: ts,
+			hasTime:  true,
+		}, nil
 	}
-	var loc *time.Location
+	offsetMin := 0
 	if n == 20 {
 		if b[19] != 'Z' {
 			ts, err := time.Parse(time.RFC3339, string(b))
-			return ts, ts.Year(), ts.Month(), err
+			if err != nil {
+				return parsedCommitTime{}, err
+			}
+			return parsedCommitTime{
+				unixSec:  ts.Unix(),
+				nsec:     int32(ts.Nanosecond()),
+				year:     ts.Year(),
+				month:    int(ts.Month()),
+				weekday:  int(ts.Weekday()),
+				hour:     ts.Hour(),
+				fallback: ts,
+				hasTime:  true,
+			}, nil
 		}
-		loc = time.UTC
 	} else {
 		sign := 1
 		switch b[19] {
@@ -248,30 +355,85 @@ func parseRFC3339Bytes(b []byte) (time.Time, int, time.Month, error) {
 			sign = -1
 		default:
 			ts, err := time.Parse(time.RFC3339, string(b))
-			return ts, ts.Year(), ts.Month(), err
+			if err != nil {
+				return parsedCommitTime{}, err
+			}
+			return parsedCommitTime{
+				unixSec:  ts.Unix(),
+				nsec:     int32(ts.Nanosecond()),
+				year:     ts.Year(),
+				month:    int(ts.Month()),
+				weekday:  int(ts.Weekday()),
+				hour:     ts.Hour(),
+				fallback: ts,
+				hasTime:  true,
+			}, nil
 		}
 		if b[22] != ':' {
 			ts, err := time.Parse(time.RFC3339, string(b))
-			return ts, ts.Year(), ts.Month(), err
+			if err != nil {
+				return parsedCommitTime{}, err
+			}
+			return parsedCommitTime{
+				unixSec:  ts.Unix(),
+				nsec:     int32(ts.Nanosecond()),
+				year:     ts.Year(),
+				month:    int(ts.Month()),
+				weekday:  int(ts.Weekday()),
+				hour:     ts.Hour(),
+				fallback: ts,
+				hasTime:  true,
+			}, nil
 		}
 		tzH, okH := parse2Bytes(b[20], b[21])
 		tzM, okM := parse2Bytes(b[23], b[24])
 		if !okH || !okM || tzH > 23 || tzM > 59 {
 			ts, err := time.Parse(time.RFC3339, string(b))
-			return ts, ts.Year(), ts.Month(), err
+			if err != nil {
+				return parsedCommitTime{}, err
+			}
+			return parsedCommitTime{
+				unixSec:  ts.Unix(),
+				nsec:     int32(ts.Nanosecond()),
+				year:     ts.Year(),
+				month:    int(ts.Month()),
+				weekday:  int(ts.Weekday()),
+				hour:     ts.Hour(),
+				fallback: ts,
+				hasTime:  true,
+			}, nil
 		}
-		loc = statsFixedZone(sign * (tzH*60 + tzM))
+		offsetMin = sign * (tzH*60 + tzM)
 	}
-	ts := time.Date(year, time.Month(mon), day, hour, min, sec, 0, loc)
-	return ts, year, time.Month(mon), nil
+	days := civilDaysFromEpoch(year, mon, day)
+	wd := int((days + 4) % 7)
+	if wd < 0 {
+		wd += 7
+	}
+	unixSec := days*86400 + int64(hour*3600+min*60+sec) - int64(offsetMin*60)
+	return parsedCommitTime{
+		unixSec:   unixSec,
+		year:      year,
+		month:     mon,
+		weekday:   wd,
+		hour:      hour,
+		offsetMin: offsetMin,
+	}, nil
 }
 
 func trimSpaceBytes(b []byte) []byte {
+	n := len(b)
+	if n == 0 {
+		return b
+	}
+	if b[0] > ' ' && b[0] < 0x80 && b[n-1] > ' ' && b[n-1] < 0x80 {
+		return b
+	}
 	start := 0
-	for start < len(b) && (b[start] == ' ' || b[start] == '\t' || b[start] == '\n' || b[start] == '\r') {
+	for start < n && (b[start] == ' ' || b[start] == '\t' || b[start] == '\n' || b[start] == '\r') {
 		start++
 	}
-	end := len(b)
+	end := n
 	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\n' || b[end-1] == '\r') {
 		end--
 	}
@@ -309,26 +471,56 @@ func (a *logAggregator) addRecord(rec []byte) error {
 	}
 	timeBytes = trimSpaceBytes(timeBytes)
 
-	ts, year, month, parseErr := parseRFC3339Bytes(timeBytes)
+	pt, parseErr := parseRFC3339FastStats(timeBytes)
 	if parseErr != nil {
 		return fmt.Errorf("parse commit timestamp %q: %w", string(timeBytes), parseErr)
 	}
 
 	a.stats.TotalCommits++
-	if a.stats.FirstCommit.IsZero() || ts.Before(a.stats.FirstCommit) {
+	if !a.hasFirst {
+		a.hasFirst = true
+		a.firstUnix, a.firstNsec = pt.unixSec, pt.nsec
+		a.lastUnix, a.lastNsec = pt.unixSec, pt.nsec
+		ts := pt.toTime()
 		a.stats.FirstCommit = ts
-	}
-	if a.stats.LastCommit.IsZero() || ts.After(a.stats.LastCommit) {
 		a.stats.LastCommit = ts
+	} else {
+		if pt.unixSec < a.firstUnix || (pt.unixSec == a.firstUnix && pt.nsec < a.firstNsec) {
+			a.firstUnix, a.firstNsec = pt.unixSec, pt.nsec
+			a.stats.FirstCommit = pt.toTime()
+		}
+		if pt.unixSec > a.lastUnix || (pt.unixSec == a.lastUnix && pt.nsec > a.lastNsec) {
+			a.lastUnix, a.lastNsec = pt.unixSec, pt.nsec
+			a.stats.LastCommit = pt.toTime()
+		}
 	}
 
-	a.stats.ByWeekday[ts.Weekday()]++
-	a.stats.ByHour[ts.Hour()]++
-	a.months[uint32(year)*12+uint32(month-1)]++
+	a.stats.ByWeekday[pt.weekday]++
+	a.stats.ByHour[pt.hour]++
+	mk := uint32(pt.year)*12 + uint32(pt.month-1)
+	if a.hasLastMonth && mk == a.lastMonthKey {
+		a.lastMonthCount++
+	} else {
+		if a.hasLastMonth {
+			a.months[a.lastMonthKey] += a.lastMonthCount
+		}
+		a.hasLastMonth = true
+		a.lastMonthKey = mk
+		a.lastMonthCount = 1
+	}
 
 	keySrc := emailBytes
 	if len(keySrc) == 0 {
 		keySrc = nameBytes
+	}
+	if a.lastAuthor != nil && bytes.Equal(keySrc, a.lastRawAuthor) {
+		acc := a.lastAuthor
+		if acc.name == "" && len(nameBytes) > 0 {
+			acc.name = string(nameBytes)
+			acc.lowerName = strings.ToLower(acc.name)
+		}
+		acc.commits++
+		return nil
 	}
 	a.keyBuf = a.keyBuf[:0]
 	ascii := true
@@ -377,12 +569,19 @@ func (a *logAggregator) addRecord(rec []byte) error {
 		acc.lowerName = strings.ToLower(acc.name)
 	}
 	acc.commits++
+	a.lastAuthor = acc
+	a.lastRawAuthor = append(a.lastRawAuthor[:0], keySrc...)
 	return nil
 }
 
 func (a *logAggregator) finish() RepoStats {
 	if a.stats.TotalCommits == 0 {
 		return a.stats
+	}
+	if a.hasLastMonth {
+		a.months[a.lastMonthKey] += a.lastMonthCount
+		a.hasLastMonth = false
+		a.lastMonthCount = 0
 	}
 	a.stats.TotalAuthors = len(a.authors)
 	accs := make([]*authorAccum, 0, len(a.authors))
@@ -467,7 +666,12 @@ func ParseLog(data []byte) (RepoStats, error) {
 // and aggregates it into RepoStats.
 func ParseLogReader(r io.Reader) (RepoStats, error) {
 	agg := newLogAggregator()
-	br := bufio.NewReaderSize(r, 32*1024)
+	br := statsReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	defer func() {
+		br.Reset(nil)
+		statsReaderPool.Put(br)
+	}()
 	var scratch []byte
 	for {
 		rec, err := br.ReadSlice(recordSep)
@@ -536,8 +740,15 @@ func Benchmark(ctx context.Context, repoPath string, opts Options) (BenchmarkRes
 		return BenchmarkResult{}, err
 	}
 	res.ForEachRefDuration = time.Since(start)
-	for _, line := range strings.Split(strings.TrimSpace(string(refOut)), "\n") {
-		if strings.TrimSpace(line) != "" {
+	rem := refOut
+	for len(rem) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, nil
+		}
+		if len(trimSpaceBytes(line)) > 0 {
 			res.RefCount++
 		}
 	}

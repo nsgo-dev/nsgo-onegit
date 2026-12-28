@@ -273,6 +273,7 @@ func (v *View) showMatch() {
 	if h.match >= 0 && h.match < len(h.matches) {
 		v.ref = ""
 		v.showCommit(v.repo.commits[h.matches[h.match]].Hash)
+		v.invalidate()
 	}
 }
 
@@ -385,14 +386,15 @@ func (v *View) showCommit(hash string) {
 func (v *View) selectCommit(hash string) {
 	h := &v.history
 	h.selected = hash
-	defer v.invalidate()
 	if hash == "" {
 		v.clearFiles(h.changes, "")
 		v.clearFiles(h.files, "")
 		h.changes.key, h.files.key = "", ""
+		v.invalidate()
 		return
 	}
 	v.loadCommitDetail()
+	v.invalidateSelection()
 }
 
 // loadCommitDetail reads the selected commit's changed or browsed files when
@@ -443,8 +445,12 @@ func (v *View) toggleDetails() { v.setDetailsOpen(!v.history.open) }
 // click or Return on its row does. In ReadOnly mode it selects the commit
 // without opening checkout.
 func (v *View) activateCommit(commit Commit) {
+	wasRef := v.ref != ""
 	v.ref = ""
 	v.selectCommit(commit.Hash)
+	if wasRef {
+		v.invalidate()
+	}
 	if v.opts.ReadOnly {
 		return
 	}
@@ -609,8 +615,12 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 		},
 		OnSelectionChange: func(s *ui.Selection) {
 			if hash, ok := s.Cursor().(string); ok && s.Has(hash) {
+				wasRef := v.ref != ""
 				v.ref = ""
 				v.selectCommit(hash)
+				if wasRef {
+					v.invalidate()
+				}
 			}
 		},
 		OnActivate: func(i int) {
@@ -682,6 +692,35 @@ func (v *View) findBar(cx *core.Scope) core.Node {
 	}}
 }
 
+// formatCommitDate formats t in local time as "2006-01-02 15:04" without
+// time.Format layout parsing overhead.
+func formatCommitDate(t time.Time) string {
+	lt := t.Local()
+	y, mon, d := lt.Date()
+	hr, min, _ := lt.Clock()
+	if y < 0 || y > 9999 {
+		return lt.Format("2006-01-02 15:04")
+	}
+	var buf [16]byte
+	buf[0] = byte('0' + y/1000)
+	buf[1] = byte('0' + (y/100)%10)
+	buf[2] = byte('0' + (y/10)%10)
+	buf[3] = byte('0' + y%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + int(mon)/10)
+	buf[6] = byte('0' + int(mon)%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + d/10)
+	buf[9] = byte('0' + d%10)
+	buf[10] = ' '
+	buf[11] = byte('0' + hr/10)
+	buf[12] = byte('0' + hr%10)
+	buf[13] = ':'
+	buf[14] = byte('0' + min/10)
+	buf[15] = byte('0' + min%10)
+	return string(buf[:])
+}
+
 // commitRow shows a commit's graph, refs, subject, author, hash and date,
 // with the checked out commit's subject bold. A merge's node collapses or
 // expands the commits it brings in, and a faint return mark after the
@@ -691,11 +730,15 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	colors := ui.ColorsOf(cx)
 	type look struct {
 		hash, upstream string
-		refs           string
+		refs           []string
 		column         int
 		bisect         string
-		worktrees      string
+		worktreeMask   uint64
 		rows           rowLayout
+	}
+	type authorKey struct {
+		author, email string
+		coAuthors     []Person
 	}
 	rows := core.NewMemo(cx, func() rowLayout {
 		v.track()
@@ -709,7 +752,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		c, _ := v.commitAt(item().Index)
 		return c
 	}
-	pills := core.NewMemo(cx, func() look {
+	pills := core.NewMemoFunc(cx, func() look {
 		c := at()
 		bisect := ""
 		if v.repo.bisect.Bad[c.Hash] {
@@ -718,14 +761,21 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 			bisect = "good"
 		}
 		// Which branches here a worktree has checked out decides their marks.
-		var worktrees []string
-		for _, ref := range c.Refs {
-			if branch := strings.TrimPrefix(ref, "HEAD -> "); v.checkedOut(branch) {
-				worktrees = append(worktrees, branch)
+		var mask uint64
+		for i, ref := range c.Refs {
+			if i < 64 {
+				branch := strings.TrimPrefix(ref, "HEAD -> ")
+				if v.checkedOut(branch) {
+					mask |= 1 << uint(i)
+				}
 			}
 		}
-		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column, bisect: bisect,
-			worktrees: strings.Join(worktrees, "\n"), rows: rows.Get()}
+		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: c.Refs, column: item().Row.Column, bisect: bisect,
+			worktreeMask: mask, rows: rows.Get()}
+	}, func(a, b look) bool {
+		return a.hash == b.hash && a.upstream == b.upstream && a.column == b.column &&
+			a.bisect == b.bisect && a.worktreeMask == b.worktreeMask && a.rows == b.rows &&
+			slices.Equal(a.refs, b.refs)
 	})
 	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
@@ -739,14 +789,11 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		return core.Text{ContentFunc: fn, MaxLines: 1, StyleFunc: textStyle(colors.Muted),
 			Style: core.Style{FontSize: 12, Width: core.Pt(width), FlexShrink: core.NoShrink}.Merge(style)}
 	}
-	author := core.NewMemo(cx, func() string {
+	author := core.NewMemoFunc(cx, func() authorKey {
 		c := at()
-		var b strings.Builder
-		b.WriteString(c.Author + "\x00" + c.AuthorEmail)
-		for _, p := range c.CoAuthors {
-			b.WriteString("\x00" + p.Name + "\x00" + p.Email)
-		}
-		return b.String()
+		return authorKey{author: c.Author, email: c.AuthorEmail, coAuthors: c.CoAuthors}
+	}, func(a, b authorKey) bool {
+		return a.author == b.author && a.email == b.email && slices.Equal(a.coAuthors, b.coAuthors)
 	})
 	avatarNode := core.Dynamic(func(cx *core.Scope) core.Node {
 		author.Get()
@@ -754,7 +801,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		cx.Untrack(func() { node = v.avatarStack(cx, at(), 16) })
 		return node
 	})
-	date := func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }
+	date := func() string { return formatCommitDate(at().AuthorDate) }
 	dateNode := func() core.Node {
 		return mutedText(date, 112, core.Style{TextAlign: core.TextAlignEnd, FontVariant: core.FontTabularNums})
 	}
@@ -804,7 +851,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	rowChildren := []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := pills.Get()
-			if l.refs == "" && l.bisect == "" {
+			if len(l.refs) == 0 && l.bisect == "" {
 				return nil
 			}
 			// Refs give way to the subject rather than hiding it. In a narrow
@@ -815,15 +862,11 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 				if l.bisect != "" {
 					items = append(items, v.bisectPill(cx, l.bisect))
 				}
-				var refs []string
-				if l.refs != "" {
-					refs = strings.Split(l.refs, "\n")
-				}
 				if l.rows >= rowNarrow {
-					node = append(core.Group(items), v.narrowRefPills(cx, refs, l.upstream, l.column)...)
+					node = append(core.Group(items), v.narrowRefPills(cx, l.refs, l.upstream, l.column)...)
 					return
 				}
-				items = append(items, v.refPills(cx, refs, l.upstream, l.column)...)
+				items = append(items, v.refPills(cx, l.refs, l.upstream, l.column)...)
 				pillsStyle := core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, Overflow: core.Hidden}
 				if !v.opts.CompactCommitRows {
 					pillsStyle.MaxWidth = core.Pt(320)
@@ -1110,33 +1153,32 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(3, 6), FlexShrink: core.NoShrink},
 		Children: []core.Node{tabs, core.Spacer(), toggle},
 	}
-	shown := core.NewMemo(cx, func() string {
-		v.track()
+	type detailsKey struct {
+		selected string
+		detail   int
+		rules    []hosting.IssueRule
+	}
+	shown := core.NewMemoFunc(cx, func() detailsKey {
+		v.trackSelection()
 		if !h.open {
-			return ""
+			return detailsKey{}
 		}
 		if v.commitIndex(h.selected) < 0 {
-			return ""
+			return detailsKey{}
 		}
-		var b strings.Builder
-		b.WriteString(h.selected)
-		b.WriteByte(0)
-		b.WriteString(strconv.Itoa(h.detail))
+		k := detailsKey{selected: h.selected, detail: h.detail}
 		if h.detail == detailMessage {
-			for _, r := range v.effectiveIssueRules() {
-				b.WriteByte(0)
-				b.WriteString(r.Pattern)
-				b.WriteByte(0)
-				b.WriteString(r.URLTemplate)
-			}
+			k.rules = v.effectiveIssueRules()
 		}
-		return b.String()
+		return k
+	}, func(a, b detailsKey) bool {
+		return a.selected == b.selected && a.detail == b.detail && slices.Equal(a.rules, b.rules)
 	})
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		key := shown.Get()
 		var node core.Node
 		cx.Untrack(func() {
-			if key == "" {
+			if key.selected == "" {
 				node = centered(muted(cx, v.text("choose_commit"), 13))
 				return
 			}
@@ -1228,8 +1270,12 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 		var links []core.Node
 		for _, parent := range commit.Parents {
 			links = append(links, ui.Link{Text: parent[:min(len(parent), 10)], TestID: "parent-" + parent, OnPress: func(core.PressEvent) {
+				wasRef := v.ref != ""
 				v.ref = ""
 				v.revealCommit(parent)
+				if wasRef {
+					v.invalidate()
+				}
 			}})
 		}
 		nodes = append(nodes, field(v.text("commit_parents"), links...))

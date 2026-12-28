@@ -521,16 +521,51 @@ func encodeURLValue(val string, preservePathSlash bool, part urlPart) string {
 		return url.PathEscape(val)
 	default:
 		if preservePathSlash {
+			// Fast path: when val contains only RFC 3986 path-safe ASCII characters
+			// and forward slashes, no escaping or splitting is needed.
+			if isUnescapedPathWithSlash(val) {
+				return val
+			}
 			// Normalize Windows path separators and encode each segment so
 			// nested branch names (feature/foo) and file paths (a/b/c.go) keep
 			// their slash separators while special characters are escaped.
-			normalized := strings.ReplaceAll(val, `\`, `/`)
-			segments := strings.Split(normalized, `/`)
-			for i, seg := range segments {
-				segments[i] = url.PathEscape(seg)
+			normalized := val
+			if strings.IndexByte(normalized, '\\') >= 0 {
+				normalized = strings.ReplaceAll(normalized, `\`, `/`)
 			}
-			return strings.Join(segments, `/`)
+			var b strings.Builder
+			b.Grow(len(normalized) + 8)
+			rem := normalized
+			first := true
+			for {
+				var seg string
+				var hasMore bool
+				seg, rem, hasMore = strings.Cut(rem, "/")
+				if !first {
+					b.WriteByte('/')
+				}
+				first = false
+				b.WriteString(url.PathEscape(seg))
+				if !hasMore {
+					break
+				}
+			}
+			return b.String()
 		}
 		return url.PathEscape(val)
 	}
+}
+
+func isUnescapedPathWithSlash(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '/' || c == '-' || c == '_' || c == '.' || c == '~'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

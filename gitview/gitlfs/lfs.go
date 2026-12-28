@@ -4,7 +4,6 @@
 package gitlfs
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -391,23 +390,46 @@ func (c Client) Prune(ctx context.Context, repoPath string) error {
 	return nil
 }
 
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseTrackedPatterns extracts tracked patterns from `git lfs track` output.
 func ParseTrackedPatterns(data []byte) []string {
-	var patterns []string
+	if len(data) == 0 {
+		return nil
+	}
+	s := string(data)
+	patterns := make([]string, 0, bytes.Count(data, []byte{'\n'}))
 	inExcluded := false
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for len(s) > 0 {
+		var line string
+		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+			line, s = s[:idx], s[idx+1:]
+		} else {
+			line, s = s, ""
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
 		}
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "listing tracked patterns") {
+		if hasPrefixFoldASCII(trimmed, "listing tracked patterns") {
 			inExcluded = false
 			continue
 		}
-		if strings.HasPrefix(lower, "listing excluded patterns") {
+		if hasPrefixFoldASCII(trimmed, "listing excluded patterns") {
 			inExcluded = true
 			continue
 		}
@@ -415,22 +437,34 @@ func ParseTrackedPatterns(data []byte) []string {
 			continue
 		}
 		// Pattern lines are formatted as: "    *.psd (.gitattributes)"
-		if idx := strings.LastIndex(trimmed, " ("); idx > 0 && strings.HasSuffix(trimmed, ")") {
+		if idx := strings.LastIndex(trimmed, " ("); idx > 0 && trimmed[len(trimmed)-1] == ')' {
 			pat := strings.TrimSpace(trimmed[:idx])
 			if pat != "" {
 				patterns = append(patterns, pat)
 			}
 		}
 	}
+	if len(patterns) == 0 {
+		return nil
+	}
 	return patterns
 }
 
 // ParseLSFiles parses output from `git lfs ls-files -l` or `git lfs ls-files -l -s`.
 func ParseLSFiles(data []byte) []FileStatus {
-	var files []FileStatus
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	if len(data) == 0 {
+		return nil
+	}
+	s := string(data)
+	files := make([]FileStatus, 0, bytes.Count(data, []byte{'\n'}))
+	for len(s) > 0 {
+		var rawLine string
+		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+			rawLine, s = s[:idx], s[idx+1:]
+		} else {
+			rawLine, s = s, ""
+		}
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
@@ -440,21 +474,26 @@ func ParseLSFiles(data []byte) []FileStatus {
 			continue
 		}
 		oid := line[:oidEnd]
-		rest := strings.TrimLeft(line[oidEnd+1:], " ")
-		if len(rest) < 3 {
+		i := oidEnd + 1
+		for i < len(line) && line[i] == ' ' {
+			i++
+		}
+		if len(line)-i < 3 {
 			continue
 		}
-		marker := rest[0]
-		if (marker != '*' && marker != '-') || rest[1] != ' ' {
+		marker := line[i]
+		if (marker != '*' && marker != '-') || line[i+1] != ' ' {
 			continue
 		}
-		pathAndSize := strings.TrimSpace(rest[2:])
+		pathAndSize := strings.TrimSpace(line[i+2:])
 		var size int64
-		if idx := strings.LastIndex(pathAndSize, " ("); idx > 0 && strings.HasSuffix(pathAndSize, ")") {
-			sizeText := pathAndSize[idx+2 : len(pathAndSize)-1]
-			if parsed, ok := parseHumanSize(sizeText); ok {
-				size = parsed
-				pathAndSize = strings.TrimSpace(pathAndSize[:idx])
+		if len(pathAndSize) > 3 && pathAndSize[len(pathAndSize)-1] == ')' {
+			if idx := strings.LastIndex(pathAndSize, " ("); idx > 0 {
+				sizeText := pathAndSize[idx+2 : len(pathAndSize)-1]
+				if parsed, ok := parseHumanSize(sizeText); ok {
+					size = parsed
+					pathAndSize = strings.TrimSpace(pathAndSize[:idx])
+				}
 			}
 		}
 		if pathAndSize == "" {
@@ -466,6 +505,9 @@ func ParseLSFiles(data []byte) []FileStatus {
 			Size:       size,
 			Downloaded: marker == '*',
 		})
+	}
+	if len(files) == 0 {
+		return nil
 	}
 	return files
 }
@@ -558,35 +600,68 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 }
 
 func parseHumanSize(s string) (int64, bool) {
-	fields := strings.Fields(strings.TrimSpace(s))
-	if len(fields) != 2 {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return 0, false
 	}
-	val, err := strconv.ParseFloat(fields[0], 64)
+	// Split into exactly two whitespace-separated tokens without allocating.
+	i := 0
+	for i < len(s) && s[i] != ' ' && s[i] != '\t' {
+		i++
+	}
+	if i == 0 || i == len(s) {
+		return 0, false
+	}
+	numStr := s[:i]
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) {
+		return 0, false
+	}
+	unit := s[i:]
+	// Reject extra tokens.
+	if strings.IndexAny(unit, " \t") >= 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(numStr, 64)
 	if err != nil || val < 0 || math.IsNaN(val) || math.IsInf(val, 0) {
 		return 0, false
 	}
 	var mult float64
-	switch strings.ToUpper(fields[1]) {
-	case "B":
-		mult = 1
-	case "KB":
-		mult = 1000
-	case "KIB":
-		mult = 1024
-	case "MB":
-		mult = 1000 * 1000
-	case "MIB":
-		mult = 1024 * 1024
-	case "GB":
-		mult = 1000 * 1000 * 1000
-	case "GIB":
-		mult = 1024 * 1024 * 1024
-	case "TB":
-		mult = 1000 * 1000 * 1000 * 1000
-	case "TIB":
-		mult = 1024 * 1024 * 1024 * 1024
-	default:
+	switch len(unit) {
+	case 1:
+		if unit[0]|0x20 == 'b' {
+			mult = 1
+		}
+	case 2:
+		if unit[1]|0x20 == 'b' {
+			switch unit[0] | 0x20 {
+			case 'k':
+				mult = 1000
+			case 'm':
+				mult = 1000 * 1000
+			case 'g':
+				mult = 1000 * 1000 * 1000
+			case 't':
+				mult = 1000 * 1000 * 1000 * 1000
+			}
+		}
+	case 3:
+		if unit[1]|0x20 == 'i' && unit[2]|0x20 == 'b' {
+			switch unit[0] | 0x20 {
+			case 'k':
+				mult = 1024
+			case 'm':
+				mult = 1024 * 1024
+			case 'g':
+				mult = 1024 * 1024 * 1024
+			case 't':
+				mult = 1024 * 1024 * 1024 * 1024
+			}
+		}
+	}
+	if mult == 0 {
 		return 0, false
 	}
 	return int64(math.Round(val * mult)), true
@@ -620,21 +695,40 @@ type files struct {
 
 func (f files) join(elem ...string) string { return host.Join(f.os, elem...) }
 
+var lfsFilterToken = []byte("filter=lfs")
+
 func (f files) hasLFSFilter(path string) bool {
 	data, err := f.h.ReadFile(f.ctx, path)
-	if err != nil {
+	if err != nil || !bytes.Contains(data, lfsFilterToken) {
 		return false
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	rem := data
+	for len(rem) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, nil
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' || !bytes.Contains(line, lfsFilterToken) {
 			continue
 		}
-		fields := strings.Fields(line)
-		// First field is the file pattern; remaining fields are attributes.
-		for _, attr := range fields[1:] {
-			if attr == "filter=lfs" {
+		// Skip the first whitespace-separated field (the file pattern).
+		i := 0
+		for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+		// Check remaining attribute tokens for exact "filter=lfs".
+		for i < len(line) {
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+			start := i
+			for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+				i++
+			}
+			if bytes.Equal(line[start:i], lfsFilterToken) {
 				return true
 			}
 		}

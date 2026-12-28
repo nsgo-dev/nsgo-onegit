@@ -177,12 +177,20 @@ func parseBlame(out []byte) []BlameLine {
 	}
 	type cachedCommit struct {
 		hash, short, author, email string
+		hasDate                    bool
+		rawTime                    int64
+		date                       time.Time
 	}
 	est := bytes.Count(out, []byte("\n\t"))
 	if len(out) > 0 && out[0] == '\t' {
 		est++
 	}
 	lines := make([]BlameLine, 0, est)
+	// Pack all source line payloads into a single string to avoid one heap
+	// allocation per line while dropping the much larger porcelain metadata.
+	var textBuf strings.Builder
+	textBuf.Grow(est * 48)
+	textOffsets := make([]int, 1, est+1)
 	commits := make(map[string]*cachedCommit, min(est, 64))
 	var current BlameLine
 	var curCache *cachedCommit
@@ -200,50 +208,75 @@ func parseBlame(out []byte) []BlameLine {
 		if len(line) == 0 {
 			continue
 		}
-		if line[0] == '\t' {
-			current.Text = string(line[1:])
+		c0 := line[0]
+		if c0 == '\t' {
+			textBuf.Write(line[1:])
+			textOffsets = append(textOffsets, textBuf.Len())
 			lines = append(lines, current)
 			continue
 		}
-		switch {
-		case bytes.HasPrefix(line, blamePrefixAuthor):
-			val := line[len(blamePrefixAuthor):]
-			if curCache != nil && curCache.author != "" && stringEqualBytes(curCache.author, val) {
-				current.Author = curCache.author
-			} else {
-				s := string(val)
-				current.Author = s
-				if curCache != nil && curCache.author == "" {
-					curCache.author = s
+		if c0 == 'a' {
+			switch {
+			case bytes.HasPrefix(line, blamePrefixAuthor):
+				val := line[len(blamePrefixAuthor):]
+				if curCache != nil && curCache.author != "" && stringEqualBytes(curCache.author, val) {
+					current.Author = curCache.author
+				} else {
+					s := string(val)
+					current.Author = s
+					if curCache != nil && curCache.author == "" {
+						curCache.author = s
+					}
 				}
-			}
-		case bytes.HasPrefix(line, blamePrefixAuthorMail):
-			val := bytes.Trim(line[len(blamePrefixAuthorMail):], "<>")
-			if curCache != nil && curCache.email != "" && stringEqualBytes(curCache.email, val) {
-				current.AuthorEmail = curCache.email
-			} else {
-				s := string(val)
-				current.AuthorEmail = s
-				if curCache != nil && curCache.email == "" {
-					curCache.email = s
+				continue
+			case bytes.HasPrefix(line, blamePrefixAuthorMail):
+				val := bytes.Trim(line[len(blamePrefixAuthorMail):], "<>")
+				if curCache != nil && curCache.email != "" && stringEqualBytes(curCache.email, val) {
+					current.AuthorEmail = curCache.email
+				} else {
+					s := string(val)
+					current.AuthorEmail = s
+					if curCache != nil && curCache.email == "" {
+						curCache.email = s
+					}
 				}
-			}
-		case bytes.HasPrefix(line, blamePrefixAuthorTime):
-			if n, ok := parseInt64Bytes(line[len(blamePrefixAuthorTime):]); ok {
-				current.Date = time.Unix(n, 0)
-			}
-		default:
-			if hashBytes, ok := blameHeaderHash(line); ok {
-				c := commits[string(hashBytes)]
-				if c == nil {
-					h := string(hashBytes)
-					c = &cachedCommit{hash: h, short: shortHash(h)}
-					commits[h] = c
+				continue
+			case bytes.HasPrefix(line, blamePrefixAuthorTime):
+				if n, ok := parseInt64Bytes(line[len(blamePrefixAuthorTime):]); ok {
+					if curCache != nil && curCache.hasDate && curCache.rawTime == n {
+						current.Date = curCache.date
+					} else {
+						t := time.Unix(n, 0)
+						current.Date = t
+						if curCache != nil && !curCache.hasDate {
+							curCache.hasDate = true
+							curCache.rawTime = n
+							curCache.date = t
+						}
+					}
 				}
-				curCache = c
-				current = BlameLine{Hash: c.hash, Short: c.short}
+				continue
 			}
 		}
+		// Reject common non-hash header prefixes in one byte check before
+		// scanning for a commit hash header line.
+		if !((c0 >= '0' && c0 <= '9') || (c0 >= 'a' && c0 <= 'f') || c0 == ' ') {
+			continue
+		}
+		if hashBytes, ok := blameHeaderHash(line); ok {
+			c := commits[string(hashBytes)]
+			if c == nil {
+				h := string(hashBytes)
+				c = &cachedCommit{hash: h, short: shortHash(h)}
+				commits[h] = c
+			}
+			curCache = c
+			current = BlameLine{Hash: c.hash, Short: c.short}
+		}
+	}
+	allText := textBuf.String()
+	for i := range lines {
+		lines[i].Text = allText[textOffsets[i]:textOffsets[i+1]]
 	}
 	return lines
 }
@@ -280,7 +313,32 @@ func parseInt64Bytes(b []byte) (int64, bool) {
 // blameHeaderHash extracts the first whitespace-separated field when line has
 // at least 4 fields and the first field is a valid commit hash.
 func blameHeaderHash(line []byte) ([]byte, bool) {
-	i, n := 0, len(line)
+	n := len(line)
+	// Fast path for standard 40-char SHA-1 porcelain headers: "<40hex> <orig> <final> <count>".
+	if n >= 46 && line[40] == ' ' {
+		first := line[:40]
+		if isHashBytes(first) {
+			fields := 1
+			i := 41
+			for i < n {
+				for i < n && (line[i] == ' ' || line[i] == '\t') {
+					i++
+				}
+				if i == n {
+					break
+				}
+				fields++
+				if fields >= 4 {
+					return first, true
+				}
+				for i < n && line[i] != ' ' && line[i] != '\t' {
+					i++
+				}
+			}
+		}
+		return nil, false
+	}
+	i := 0
 	for i < n && (line[i] == ' ' || line[i] == '\t') {
 		i++
 	}

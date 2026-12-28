@@ -80,41 +80,45 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 	}
 
 	var scheme, host, port, rawPath string
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return RepoRef{}, false
-		}
-		scheme = strings.ToLower(u.Scheme)
-		switch scheme {
-		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
-		default:
-			return RepoRef{}, false
-		}
-		host = u.Hostname()
-		if host == "" {
-			return RepoRef{}, false
-		}
-		if scheme == "http" || scheme == "https" {
-			port = u.Port()
-		}
-		rawPath = u.EscapedPath()
-		if rawPath == "" {
-			rawPath = u.Path
+	if sep := strings.Index(raw, "://"); sep >= 0 {
+		if sc, h, p, rp, ok := parseSimpleRemoteURL(raw, sep); ok {
+			scheme, host, port, rawPath = sc, h, p, rp
+		} else {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return RepoRef{}, false
+			}
+			scheme = toLowerASCII(u.Scheme)
+			switch scheme {
+			case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+			default:
+				return RepoRef{}, false
+			}
+			host = u.Hostname()
+			if host == "" {
+				return RepoRef{}, false
+			}
+			if scheme == "http" || scheme == "https" {
+				port = u.Port()
+			}
+			rawPath = u.EscapedPath()
+			if rawPath == "" {
+				rawPath = u.Path
+			}
 		}
 	} else {
 		// SCP-like syntax: [user@]host:path
 		if strings.ContainsAny(raw, "\\ \t\r\n") {
 			return RepoRef{}, false
 		}
-		if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "~") {
+		if raw[0] == '/' || raw[0] == '.' || raw[0] == '~' {
 			return RepoRef{}, false
 		}
 		hostPart, pathPart, ok := strings.Cut(raw, ":")
-		if !ok || hostPart == "" || pathPart == "" || strings.Contains(hostPart, "/") {
+		if !ok || hostPart == "" || pathPart == "" || strings.IndexByte(hostPart, '/') >= 0 {
 			return RepoRef{}, false
 		}
-		if i := strings.LastIndex(hostPart, "@"); i >= 0 {
+		if i := strings.LastIndexByte(hostPart, '@'); i >= 0 {
 			hostPart = hostPart[i+1:]
 		}
 		// Reject Windows drive letters such as C:/repo or C:repo.
@@ -126,7 +130,7 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 		rawPath = pathPart
 	}
 
-	hostLower := strings.ToLower(host)
+	hostLower := toLowerASCII(host)
 	if hostLower == "" {
 		return RepoRef{}, false
 	}
@@ -141,12 +145,12 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 
 	// Normalize well-known cloud host aliases.
 	webHost := hostLower
-	switch {
-	case webHost == "www.github.com":
+	switch webHost {
+	case "www.github.com":
 		webHost = "github.com"
-	case webHost == "www.gitlab.com":
+	case "www.gitlab.com":
 		webHost = "gitlab.com"
-	case webHost == "www.bitbucket.org":
+	case "www.bitbucket.org":
 		webHost = "bitbucket.org"
 	}
 
@@ -160,7 +164,8 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 	}
 
 	cleanPath = stripGitSuffix(cleanPath)
-	segments := splitNonEmpty(cleanPath)
+	var segBuf [8]string
+	segments := splitNonEmptyInto(segBuf[:0], cleanPath)
 	if len(segments) < 2 {
 		return RepoRef{}, false
 	}
@@ -173,14 +178,14 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 	switch provider {
 	case ProviderGitLab:
 		// GitLab supports arbitrary nested groups/subgroups before the repo name.
-		owner := strings.Join(segments[:len(segments)-1], "/")
+		owner := joinSegments(segments[:len(segments)-1])
 		name := segments[len(segments)-1]
 		return RepoRef{
 			Provider: ProviderGitLab,
 			Host:     webHost,
 			Owner:    owner,
 			Name:     name,
-			WebURL:   fmt.Sprintf("%s://%s/%s/%s", webScheme, hostWithPort, owner, name),
+			WebURL:   webScheme + "://" + hostWithPort + "/" + owner + "/" + name,
 		}, true
 
 	case ProviderBitbucket:
@@ -190,9 +195,9 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 			name := segments[2]
 			var webURL string
 			if strings.HasPrefix(owner, "~") {
-				webURL = fmt.Sprintf("%s://%s/users/%s/repos/%s", webScheme, hostWithPort, strings.TrimPrefix(owner, "~"), name)
+				webURL = webScheme + "://" + hostWithPort + "/users/" + owner[1:] + "/repos/" + name
 			} else {
-				webURL = fmt.Sprintf("%s://%s/projects/%s/repos/%s", webScheme, hostWithPort, owner, name)
+				webURL = webScheme + "://" + hostWithPort + "/projects/" + owner + "/repos/" + name
 			}
 			return RepoRef{
 				Provider: ProviderBitbucket,
@@ -211,7 +216,7 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 			Host:     webHost,
 			Owner:    owner,
 			Name:     name,
-			WebURL:   fmt.Sprintf("%s://%s/%s/%s", webScheme, hostWithPort, owner, name),
+			WebURL:   webScheme + "://" + hostWithPort + "/" + owner + "/" + name,
 		}, true
 
 	default:
@@ -219,16 +224,106 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 		if provider == ProviderGitHub && len(segments) != 2 {
 			return RepoRef{}, false
 		}
-		owner := strings.Join(segments[:len(segments)-1], "/")
+		owner := joinSegments(segments[:len(segments)-1])
 		name := segments[len(segments)-1]
 		return RepoRef{
 			Provider: provider,
 			Host:     webHost,
 			Owner:    owner,
 			Name:     name,
-			WebURL:   fmt.Sprintf("%s://%s/%s/%s", webScheme, hostWithPort, owner, name),
+			WebURL:   webScheme + "://" + hostWithPort + "/" + owner + "/" + name,
 		}, true
 	}
+}
+
+func toLowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			return strings.ToLower(s)
+		}
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+// parseSimpleRemoteURL parses standard ASCII scheme://[user@]host[:port]/path
+// remote URLs without allocating a *url.URL via url.Parse. Returns ok=false for
+// IPv6 literals, query/fragment, percent-encoding, or unusual characters so the
+// caller falls back to url.Parse.
+func parseSimpleRemoteURL(raw string, sep int) (scheme, host, port, rawPath string, ok bool) {
+	scheme = toLowerASCII(raw[:sep])
+	switch scheme {
+	case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+	default:
+		return "", "", "", "", false
+	}
+	rest := raw[sep+3:]
+	// Bail out to url.Parse on characters requiring full RFC 3986 handling.
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c <= 0x20 || c >= 0x7f || c == '%' || c == '?' || c == '#' || c == '[' || c == ']' || c == '\\' {
+			return "", "", "", "", false
+		}
+	}
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return "", "", "", "", false
+	}
+	authority := rest[:slash]
+	rawPath = rest[slash:]
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		authority = authority[at+1:]
+	}
+	if authority == "" {
+		return "", "", "", "", false
+	}
+	if colon := strings.IndexByte(authority, ':'); colon >= 0 {
+		host = authority[:colon]
+		p := authority[colon+1:]
+		if p == "" || strings.IndexByte(p, ':') >= 0 {
+			return "", "", "", "", false
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return "", "", "", "", false
+			}
+		}
+		if scheme == "http" || scheme == "https" {
+			port = p
+		}
+	} else {
+		host = authority
+	}
+	if host == "" {
+		return "", "", "", "", false
+	}
+	return scheme, host, port, rawPath, true
+}
+
+func joinSegments(segs []string) string {
+	if len(segs) == 1 {
+		return segs[0]
+	}
+	return strings.Join(segs, "/")
+}
+
+func hasPathSegment(cleanPath, target string) bool {
+	rem := cleanPath
+	for len(rem) > 0 {
+		var seg string
+		if idx := strings.IndexByte(rem, '/'); idx >= 0 {
+			seg, rem = rem[:idx], rem[idx+1:]
+		} else {
+			seg, rem = rem, ""
+		}
+		if seg == target {
+			return true
+		}
+	}
+	return false
 }
 
 func detectProvider(hostLower, port, cleanPath string, customHosts HostMapping) Provider {
@@ -259,10 +354,8 @@ func detectProvider(hostLower, port, cleanPath string, customHosts HostMapping) 
 		return ProviderAzureDevOps
 	}
 	// Self-hosted Azure DevOps Server paths contain /_git/.
-	for _, seg := range splitNonEmpty(cleanPath) {
-		if seg == "_git" {
-			return ProviderAzureDevOps
-		}
+	if hasPathSegment(cleanPath, "_git") {
+		return ProviderAzureDevOps
 	}
 	return ProviderUnknown
 }
@@ -279,7 +372,8 @@ func isKnownCloudHost(host string) bool {
 // parseAzureRepo parses Azure DevOps cloud (dev.azure.com, ssh.dev.azure.com,
 // *.visualstudio.com, vs-ssh.visualstudio.com) and self-hosted Server URLs.
 func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
-	segments := splitNonEmpty(cleanPath)
+	var segBuf [8]string
+	segments := splitNonEmptyInto(segBuf[:0], cleanPath)
 	if len(segments) < 2 {
 		return RepoRef{}, false
 	}
@@ -300,7 +394,7 @@ func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
 				Host:     "dev.azure.com",
 				Owner:    owner,
 				Name:     name,
-				WebURL:   fmt.Sprintf("https://dev.azure.com/%s/_git/%s", owner, name),
+				WebURL:   "https://dev.azure.com/" + owner + "/_git/" + name,
 			}, true
 		}
 		return RepoRef{}, false
@@ -342,7 +436,7 @@ func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
 			Host:     "dev.azure.com",
 			Owner:    owner,
 			Name:     name,
-			WebURL:   fmt.Sprintf("https://dev.azure.com/%s/_git/%s", owner, name),
+			WebURL:   "https://dev.azure.com/" + owner + "/_git/" + name,
 		}, true
 	}
 
@@ -356,17 +450,17 @@ func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
 				Host:     "dev.azure.com",
 				Owner:    owner,
 				Name:     name,
-				WebURL:   fmt.Sprintf("https://dev.azure.com/%s/_git/%s", owner, name),
+				WebURL:   "https://dev.azure.com/" + owner + "/_git/" + name,
 			}, true
 		}
 		if len(prefix) >= 2 {
-			owner := strings.Join(prefix, "/")
+			owner := joinSegments(prefix)
 			return RepoRef{
 				Provider: ProviderAzureDevOps,
 				Host:     "dev.azure.com",
 				Owner:    owner,
 				Name:     name,
-				WebURL:   fmt.Sprintf("https://dev.azure.com/%s/_git/%s", owner, name),
+				WebURL:   "https://dev.azure.com/" + owner + "/_git/" + name,
 			}, true
 		}
 		return RepoRef{}, false
@@ -376,7 +470,7 @@ func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
 	if len(prefix) < 1 {
 		return RepoRef{}, false
 	}
-	owner := strings.Join(prefix, "/")
+	owner := joinSegments(prefix)
 	hostWithPort := host
 	if port != "" {
 		hostWithPort = host + ":" + port
@@ -386,7 +480,7 @@ func parseAzureRepo(webScheme, host, port, cleanPath string) (RepoRef, bool) {
 		Host:     host,
 		Owner:    owner,
 		Name:     name,
-		WebURL:   fmt.Sprintf("%s://%s/%s/_git/%s", webScheme, hostWithPort, owner, name),
+		WebURL:   webScheme + "://" + hostWithPort + "/" + owner + "/_git/" + name,
 	}, true
 }
 
@@ -397,15 +491,20 @@ func stripGitSuffix(s string) string {
 	return s
 }
 
-func splitNonEmpty(path string) []string {
-	raw := strings.Split(path, "/")
-	out := make([]string, 0, len(raw))
-	for _, seg := range raw {
+func splitNonEmptyInto(dst []string, path string) []string {
+	rem := path
+	for len(rem) > 0 {
+		var seg string
+		if idx := strings.IndexByte(rem, '/'); idx >= 0 {
+			seg, rem = rem[:idx], rem[idx+1:]
+		} else {
+			seg, rem = rem, ""
+		}
 		if seg != "" {
-			out = append(out, seg)
+			dst = append(dst, seg)
 		}
 	}
-	return out
+	return dst
 }
 
 // HomeURL returns the repository's web home page URL.

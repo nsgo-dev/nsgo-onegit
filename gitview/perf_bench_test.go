@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base/diff"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -240,14 +241,21 @@ func makeBenchConflictText(lines, hunks int) string {
 }
 
 type benchHost struct {
-	head       string
-	logOut     []byte
-	refsOut    []byte
-	diffNS     []byte
-	diffStat   []byte
-	blameOut   []byte
-	worktrees  []byte
-	remotesOut []byte
+	head           string
+	logOut         []byte
+	refsOut        []byte
+	diffNS         []byte
+	diffStat       []byte
+	diffCachedNS   []byte
+	diffCachedStat []byte
+	untrackedOut   []byte
+	blameOut       []byte
+	worktrees      []byte
+	remotesOut     []byte
+	remoteNamesOut []byte
+	stashesOut     []byte
+	files          map[string][]byte
+	blobs          map[string][]byte
 }
 
 func (h *benchHost) OS() string { return "darwin" }
@@ -274,7 +282,7 @@ func (h *benchHost) Run(_ context.Context, cmd host.Command) (int, error) {
 		if slices.Contains(args, "--show-toplevel") {
 			return write([]byte("/repo\n"))
 		}
-		if slices.Contains(args, "--git-common-dir") || slices.Contains(args, "--git-dir") {
+		if slices.Contains(args, "--git-common-dir") || slices.Contains(args, "--git-dir") || slices.Contains(args, "--absolute-git-dir") {
 			return write([]byte("/repo/.git\n"))
 		}
 		if slices.Contains(args, "--abbrev-ref") {
@@ -290,33 +298,80 @@ func (h *benchHost) Run(_ context.Context, cmd host.Command) (int, error) {
 	case "worktree":
 		return write(h.worktrees)
 	case "remote":
-		return write(h.remotesOut)
+		if slices.Contains(args, "-v") {
+			return write(h.remotesOut)
+		}
+		if len(h.remoteNamesOut) > 0 {
+			return write(h.remoteNamesOut)
+		}
+		return write([]byte("origin\nupstream\nfork\n"))
 	case "log":
 		return write(h.logOut)
 	case "blame":
 		return write(h.blameOut)
 	case "diff":
+		cached := slices.Contains(args, "--cached")
 		if slices.Contains(args, "--name-status") {
+			if cached {
+				return write(h.diffCachedNS)
+			}
 			return write(h.diffNS)
 		}
 		if slices.Contains(args, "--numstat") {
+			if cached {
+				return write(h.diffCachedStat)
+			}
 			return write(h.diffStat)
 		}
 		return 0, nil
-	case "stash", "ls-files", "submodule":
+	case "stash":
+		if len(args) > 1 && args[1] == "list" && len(h.stashesOut) > 0 {
+			return write(h.stashesOut)
+		}
+		return 0, nil
+	case "ls-files":
+		if len(h.untrackedOut) > 0 {
+			return write(h.untrackedOut)
+		}
+		return 0, nil
+	case "cat-file":
+		if len(args) >= 3 && h.blobs != nil {
+			if data, ok := h.blobs[args[2]]; ok {
+				return write(data)
+			}
+		}
+		return 1, nil
+	case "submodule":
 		return 0, nil
 	default:
 		return 1, nil
 	}
 }
 
-func (h *benchHost) LookPath(context.Context, string) (string, error)             { return "", fs.ErrNotExist }
-func (h *benchHost) ReadFile(context.Context, string) ([]byte, error)             { return nil, fs.ErrNotExist }
+func (h *benchHost) LookPath(context.Context, string) (string, error) { return "", fs.ErrNotExist }
+func (h *benchHost) ReadFile(_ context.Context, path string) ([]byte, error) {
+	if h.files != nil {
+		if data, ok := h.files[path]; ok {
+			return data, nil
+		}
+	}
+	return nil, fs.ErrNotExist
+}
 func (h *benchHost) WriteFile(context.Context, string, []byte, fs.FileMode) error { return nil }
-func (h *benchHost) Stat(context.Context, string) (host.FileInfo, error) {
+func (h *benchHost) Stat(_ context.Context, path string) (host.FileInfo, error) {
+	if h.files != nil {
+		if data, ok := h.files[path]; ok {
+			return host.FileInfo{Mode: 0o644, Size: int64(len(data))}, nil
+		}
+	}
 	return host.FileInfo{}, fs.ErrNotExist
 }
-func (h *benchHost) Lstat(context.Context, string) (host.FileInfo, error) {
+func (h *benchHost) Lstat(_ context.Context, path string) (host.FileInfo, error) {
+	if h.files != nil {
+		if data, ok := h.files[path]; ok {
+			return host.FileInfo{Mode: 0o644, Size: int64(len(data))}, nil
+		}
+	}
 	return host.FileInfo{}, fs.ErrNotExist
 }
 func (h *benchHost) Readlink(context.Context, string) (string, error)    { return "", fs.ErrNotExist }
@@ -628,6 +683,199 @@ func BenchmarkViewShowCommit_1500(b *testing.B) {
 	}
 }
 
+func BenchmarkPickLines_2000Lines(b *testing.B) {
+	before, after := makeBenchTextPair(2000)
+	region := diff.Region{
+		Old: []int{100, 101, 102, 500, 501, 502, 900, 901, 902},
+		New: []int{100, 101, 102, 103, 501, 502, 503, 504},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out := pickLines(before, after, func(side diffSide, line int) bool {
+			return inRegion(region, side, line)
+		})
+		if len(out) == 0 {
+			b.Fatal("empty output")
+		}
+	}
+}
+
+func BenchmarkLineHunks_5000Lines(b *testing.B) {
+	before, after := makeBenchTextPair(5000)
+	a := bytes.Split(before, []byte("\n"))
+	bb := bytes.Split(after, []byte("\n"))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		hunks := lineHunks(a, bb)
+		if len(hunks) == 0 {
+			b.Fatal("expected hunks")
+		}
+	}
+}
+
+func BenchmarkRefsSignature_500Refs(b *testing.B) {
+	h := &benchHost{refsOut: []byte(makeBenchRefsOutput(500))}
+	refs, err := (Git{Host: h}).Refs("/repo")
+	if err != nil {
+		b.Fatal(err)
+	}
+	checkouts := []Checkout{
+		{Path: "/repo", Branch: "main", Head: benchHash(0)},
+		{Path: "/repo-wt2", Branch: "feature/wt2", Head: benchHash(5)},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sig := refsSignature(refs, checkouts, false, nil)
+		if len(sig) == 0 {
+			b.Fatal("empty sig")
+		}
+	}
+}
+
+func BenchmarkGitWorktreeStatus_500(b *testing.B) {
+	nsStaged, stStaged := makeBenchDiffOutputs(200)
+	nsUnstaged, stUnstaged := makeBenchDiffOutputs(250)
+	var untracked bytes.Buffer
+	files := make(map[string][]byte, 50)
+	sample := bytes.Repeat([]byte("line of code\n"), 40)
+	for i := 0; i < 50; i++ {
+		rel := fmt.Sprintf("pkg/newmod%02d/untracked_%03d.go", i%10, i)
+		untracked.WriteString(rel)
+		untracked.WriteByte(0)
+		files["/repo/"+rel] = sample
+	}
+	h := &benchHost{
+		head:           benchHash(0),
+		diffCachedNS:   nsStaged,
+		diffCachedStat: stStaged,
+		diffNS:         nsUnstaged,
+		diffStat:       stUnstaged,
+		untrackedOut:   untracked.Bytes(),
+		files:          files,
+	}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ch, err := g.WorktreeStatus("/repo")
+		if err != nil || len(ch.Files) != 500 {
+			b.Fatalf("files=%d err=%v", len(ch.Files), err)
+		}
+	}
+}
+
+func BenchmarkGitRemotes_500Refs(b *testing.B) {
+	var raw strings.Builder
+	for i := 0; i < 500; i++ {
+		if i%2 == 0 {
+			fmt.Fprintf(&raw, "refs/heads/feature/b-%03d\x00origin\x00refs/heads/feature/b-%03d\n", i, i)
+		} else {
+			remote := "origin"
+			if i%5 == 1 {
+				remote = "upstream"
+			}
+			fmt.Fprintf(&raw, "refs/remotes/%s/release/r-%03d\x00\x00\n", remote, i)
+		}
+	}
+	h := &benchHost{
+		refsOut:        []byte(raw.String()),
+		remoteNamesOut: []byte("origin\nupstream\nfork\n"),
+	}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r, err := g.Remotes("/repo")
+		if err != nil || len(r.Local) != 250 {
+			b.Fatalf("local=%d err=%v", len(r.Local), err)
+		}
+	}
+}
+
+func BenchmarkGitStashes_200(b *testing.B) {
+	var raw strings.Builder
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.FixedZone("", 8*3600))
+	for i := 0; i < 200; i++ {
+		ts := baseTime.Add(-time.Duration(i) * time.Hour).Format(time.RFC3339)
+		fmt.Fprintf(&raw, "%s\x00stash@{%d}\x00WIP on feature/topic-%d: work in progress\x00%s\n", benchHash(i), i, i, ts)
+	}
+	h := &benchHost{stashesOut: []byte(raw.String())}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		st, err := g.Stashes("/repo")
+		if err != nil || len(st) != 200 {
+			b.Fatalf("stashes=%d err=%v", len(st), err)
+		}
+	}
+}
+
+func BenchmarkViewHistorySelectCommitDetailsOpen_1500(b *testing.B) {
+	h := newBenchViewHost(1500, 150)
+	var v *View
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		v = New(Options{
+			Dispatch:           cx.Post,
+			Host:               h,
+			HideCurrentChanges: true,
+			State:              State{DetailsOpen: true},
+		})
+		v.Bind(cx)
+		cx.Cleanup(v.Close)
+		return core.View{Style: ui.FillRest, Children: []core.Node{v.Node()}}
+	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	v.SetPath("/repo")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !v.Loading() && v.repo.loaded && len(v.repo.commits) == 1500
+	})
+	hashA := v.repo.commits[9].Hash
+	hashB := v.repo.commits[1398].Hash
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			v.selectCommit(hashA)
+		} else {
+			v.selectCommit(hashB)
+		}
+		app.Settle()
+	}
+}
+
+func BenchmarkViewDiffViewInvalidate_IgnoreWS(b *testing.B) {
+	before, after := makeBenchTextPair(1500)
+	h := newBenchViewHost(50, 10)
+	h.diffNS = []byte("M\x00pkg/handler.go\x00")
+	h.diffStat = []byte("25\t20\tpkg/handler.go\x00")
+	h.blobs = map[string][]byte{":pkg/handler.go": before}
+	h.files = map[string][]byte{"/repo/pkg/handler.go": after}
+	var v *View
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		v = New(Options{
+			Dispatch: cx.Post,
+			Host:     h,
+			State:    State{DiffIgnoreWhitespace: true},
+		})
+		v.Bind(cx)
+		cx.Cleanup(v.Close)
+		return core.View{Style: ui.FillRest, Children: []core.Node{v.Node()}}
+	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	v.SetPath("/repo")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !v.Loading() && v.current.loaded && v.current.compared && len(v.current.before) > 0
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.invalidate()
+		app.Settle()
+	}
+}
+
 func TestParseRFC3339FastMatchesStdlib(t *testing.T) {
 	cases := []string{
 		"2026-06-01T12:00:00Z",
@@ -715,5 +963,189 @@ func TestParseConflictBlocksEdgeCases(t *testing.T) {
 	blocks = ParseConflictBlocks(unterm)
 	if len(blocks) != 1 || blocks[0].IsConflict || blocks[0].Text != unterm {
 		t.Fatalf("unterminated: %+v", blocks)
+	}
+}
+
+func refEditDistance(a, b [][]byte) int {
+	n, m := len(a), len(b)
+	dp := make([]int, m+1)
+	for j := 0; j <= m; j++ {
+		dp[j] = j
+	}
+	for i := 1; i <= n; i++ {
+		prev := dp[0]
+		dp[0] = i
+		for j := 1; j <= m; j++ {
+			tmp := dp[j]
+			if bytes.Equal(a[i-1], b[j-1]) {
+				dp[j] = prev
+			} else {
+				dp[j] = 1 + min(dp[j], dp[j-1])
+			}
+			prev = tmp
+		}
+	}
+	return dp[m]
+}
+
+func TestLineHunksLinearParity(t *testing.T) {
+	vocab := [][]byte{
+		[]byte("alpha"), []byte("beta"), []byte("gamma"), []byte("delta"),
+		[]byte("epsilon"), []byte("zeta"), []byte(""), []byte("  spaced  "),
+	}
+	check := func(name string, a, b [][]byte) {
+		t.Helper()
+		hunks := lineHunks(a, b)
+		wantD := refEditDistance(a, b)
+		// Apply hunks to a and verify it reproduces b exactly and edit cost == wantD.
+		var rebuilt [][]byte
+		atA, atB := 0, 0
+		cost := 0
+		for _, h := range hunks {
+			if h.OldStart < atA || h.OldEnd < h.OldStart || h.OldEnd > len(a) ||
+				h.NewStart < atB || h.NewEnd < h.NewStart || h.NewEnd > len(b) {
+				t.Fatalf("%s: invalid hunk %+v (atA=%d atB=%d lenA=%d lenB=%d)", name, h, atA, atB, len(a), len(b))
+			}
+			if h.OldStart-atA != h.NewStart-atB {
+				t.Fatalf("%s: misaligned gap before %+v", name, h)
+			}
+			for atA < h.OldStart {
+				if !bytes.Equal(a[atA], b[atB]) {
+					t.Fatalf("%s: unequal line in gap at a[%d]=%q b[%d]=%q", name, atA, a[atA], atB, b[atB])
+				}
+				rebuilt = append(rebuilt, a[atA])
+				atA++
+				atB++
+			}
+			cost += (h.OldEnd - h.OldStart) + (h.NewEnd - h.NewStart)
+			rebuilt = append(rebuilt, b[h.NewStart:h.NewEnd]...)
+			atA, atB = h.OldEnd, h.NewEnd
+		}
+		if len(a)-atA != len(b)-atB {
+			t.Fatalf("%s: misaligned trailing gap atA=%d lenA=%d atB=%d lenB=%d", name, atA, len(a), atB, len(b))
+		}
+		for atA < len(a) {
+			if !bytes.Equal(a[atA], b[atB]) {
+				t.Fatalf("%s: unequal trailing line a[%d]=%q b[%d]=%q", name, atA, a[atA], atB, b[atB])
+			}
+			rebuilt = append(rebuilt, a[atA])
+			atA++
+			atB++
+		}
+		if len(rebuilt) != len(b) {
+			t.Fatalf("%s: rebuilt len=%d want=%d", name, len(rebuilt), len(b))
+		}
+		for i := range b {
+			if !bytes.Equal(rebuilt[i], b[i]) {
+				t.Fatalf("%s: rebuilt[%d]=%q want=%q", name, i, rebuilt[i], b[i])
+			}
+		}
+		if cost != wantD {
+			t.Fatalf("%s: edit cost=%d want=%d (hunks=%+v)", name, cost, wantD, hunks)
+		}
+	}
+
+	// Targeted edge cases.
+	check("empty", nil, nil)
+	check("insert-only", nil, vocab[:4])
+	check("delete-only", vocab[:4], nil)
+	check("single-replace", [][]byte{[]byte("a")}, [][]byte{[]byte("b")})
+	check("1x30", [][]byte{[]byte("alpha")}, bytes.Split(bytes.Repeat([]byte("beta\n"), 30), []byte("\n")))
+	check("30x1", bytes.Split(bytes.Repeat([]byte("beta\n"), 30), []byte("\n")), [][]byte{[]byte("alpha")})
+
+	// 250 deterministic randomized cases covering skewed sizes and repeats.
+	var seed uint64 = 0x9e3779b97f4a7c15
+	next := func(bound int) int {
+		seed = seed*6364136223846793005 + 1442695040888963407
+		return int((seed >> 33) % uint64(bound))
+	}
+	for tc := 0; tc < 250; tc++ {
+		n := next(45)
+		m := next(45)
+		k := 2 + next(len(vocab)-1)
+		a := make([][]byte, n)
+		b := make([][]byte, m)
+		for i := range a {
+			a[i] = vocab[next(k)]
+		}
+		for j := range b {
+			b[j] = vocab[next(k)]
+		}
+		check(fmt.Sprintf("rand-%d", tc), a, b)
+	}
+}
+
+func TestLineStatsParity(t *testing.T) {
+	cases := [][2]string{
+		{"", ""},
+		{"", "\n"},
+		{"\n", ""},
+		{"\n", "\n"},
+		{"\n\n", "\n"},
+		{"a\nb\nc\n", "a\nb\nc\n"},
+		{"a\nb\nc", "a\nb\nc\n"},
+		{"a\nb\nc\n", "a\nB\nc\nd\n"},
+		{"a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"},
+		{"x\ny\nz\n", "p\nq\nr\n"},
+		{"a\nb\n", "a\n\n"},
+		{"same\nsame\ndiff1\nsame\n", "same\nsame\ndiff2\ndiff3\nsame\n"},
+	}
+	for _, tc := range cases {
+		gotA, gotD := lineStats([]byte(tc[0]), []byte(tc[1]))
+		a, b := splitLines([]byte(tc[0])), splitLines([]byte(tc[1]))
+		d := refEditDistance(a, b)
+		wantA := (d + len(b) - len(a)) / 2
+		wantD := d - wantA
+		if gotA != wantA || gotD != wantD {
+			t.Errorf("lineStats(%q, %q) = (+%d, -%d), want (+%d, -%d)", tc[0], tc[1], gotA, gotD, wantA, wantD)
+		}
+	}
+}
+
+func TestIgnoreWhitespaceBeforeParity(t *testing.T) {
+	before := []byte("same\n  foo(a, b)\n\u00a0bar\t=\t1\nreal_old\nend\n")
+	after := []byte("same\nfoo(a,  b)\nbar = 1\nreal_new\nend\n")
+	got := ignoreWhitespaceBefore(before, after)
+	want := "same\nfoo(a,  b)\nbar = 1\nreal_old\nend\n"
+	if string(got) != want {
+		t.Fatalf("ignoreWhitespaceBefore =\n%q\nwant:\n%q", string(got), want)
+	}
+}
+
+func TestFormatCommitDateMatchesTimeFormat(t *testing.T) {
+	zones := []*time.Location{time.UTC, time.FixedZone("JST", 9*3600), time.FixedZone("EST", -5*3600)}
+	for _, z := range zones {
+		for _, ts := range []time.Time{
+			time.Date(1999, 12, 31, 23, 59, 0, 0, z),
+			time.Date(2024, 2, 29, 0, 5, 0, 0, z),
+			time.Date(2026, 6, 1, 12, 34, 56, 0, z),
+		} {
+			got := formatCommitDate(ts)
+			want := ts.Local().Format("2006-01-02 15:04")
+			if got != want {
+				t.Errorf("formatCommitDate(%v) = %q, want %q", ts, got, want)
+			}
+		}
+	}
+}
+
+func TestParseBlameParity(t *testing.T) {
+	raw := makeBenchBlameOutput(120)
+	lines := parseBlame(raw)
+	if len(lines) != 120 {
+		t.Fatalf("len=%d", len(lines))
+	}
+	for i, l := range lines {
+		wantText := fmt.Sprintf("func line%d(x int) int { return x + %d }", i, i)
+		if l.Text != wantText {
+			t.Fatalf("line %d text=%q want=%q", i, l.Text, wantText)
+		}
+		wantHash := benchHash(i % 40)
+		if l.Hash != wantHash || l.Short != wantHash[:8] {
+			t.Fatalf("line %d hash=%q short=%q", i, l.Hash, l.Short)
+		}
+		if l.Author == "" || l.AuthorEmail == "" || l.Date.IsZero() {
+			t.Fatalf("line %d incomplete metadata: %+v", i, l)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package gitview
 import (
 	"cmp"
 	"slices"
+	"strings"
 )
 
 // changeTree arranges changed files by directory. A file's key is its path; a
@@ -39,12 +40,37 @@ func fileKey(f FileChange) string {
 	return prefix + f.Path
 }
 
+// buildFileKeySlab packs all area-prefixed keys into a single string backing so
+// building a changeTree does 1 string allocation instead of one per file.
+func buildFileKeySlab(files []FileChange) string {
+	total := 0
+	for i := range files {
+		if prefix := areaKeys[files[i].Area]; prefix != "" {
+			total += len(prefix) + len(files[i].Path)
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(total)
+	for i := range files {
+		if prefix := areaKeys[files[i].Area]; prefix != "" {
+			b.WriteString(prefix)
+			b.WriteString(files[i].Path)
+		}
+	}
+	return b.String()
+}
+
 func newChangeTree(files []FileChange) changeTree {
 	if len(files) == 0 {
 		return changeTree{nodes: map[string]*changeNode{}}
 	}
 	t := changeTree{nodes: make(map[string]*changeNode, len(files)*2)}
 	fileSlab := make([]changeNode, len(files))
+	keySlab := buildFileKeySlab(files)
+	keyOff := 0
 	var dirSlab []changeNode
 	allocDir := func() *changeNode {
 		if len(dirSlab) == 0 {
@@ -67,7 +93,14 @@ func newChangeTree(files []FileChange) changeTree {
 				t.roots = append(t.roots, parent)
 			}
 		}
-		key := fileKey(f)
+		var key string
+		if parent == "" {
+			key = f.Path
+		} else {
+			klen := len(parent) + len(f.Path)
+			key = keySlab[keyOff : keyOff+klen]
+			keyOff += klen
+		}
 		for i := len(parent); i < len(key); i++ {
 			if key[i] != '/' {
 				continue
@@ -119,6 +152,8 @@ func newFlatChangeTree(files []FileChange) changeTree {
 	}
 	t := changeTree{nodes: make(map[string]*changeNode, len(files)+2)}
 	fileSlab := make([]changeNode, len(files))
+	keySlab := buildFileKeySlab(files)
+	keyOff := 0
 	for idx, f := range files {
 		parent := areaKeys[f.Area]
 		var parentNode *changeNode
@@ -130,7 +165,14 @@ func newFlatChangeTree(files []FileChange) changeTree {
 				t.roots = append(t.roots, parent)
 			}
 		}
-		key := fileKey(f)
+		var key string
+		if parent == "" {
+			key = f.Path
+		} else {
+			klen := len(parent) + len(f.Path)
+			key = keySlab[keyOff : keyOff+klen]
+			keyOff += klen
+		}
 		fn := &fileSlab[idx]
 		fn.name = f.Path
 		fn.file = f
