@@ -42,16 +42,18 @@ type filePane struct {
 	// worktree's unstaged and staged ones apart. open holds the open
 	// directories, and shown those already seen, which keep the expansion
 	// the user chose, while new ones open unless the pane browses.
-	tree         changeTree
-	rootsAnyBuf  []any
-	childAnyKeys map[string][]any
-	addedTotal   int
-	deletedTotal int
-	totalsValid  bool
-	totalsCount  int
-	lists        [3]fileList
-	open         map[string]bool
-	shown        map[string]bool
+	tree          changeTree
+	rootsAnyBuf   []any
+	childAnyKeys  map[string][]any
+	addedTotal    int
+	deletedTotal  int
+	stagedCount   int
+	unstagedCount int
+	totalsValid   bool
+	totalsCount   int
+	lists         [3]fileList
+	open          map[string]bool
+	shown         map[string]bool
 	// file is the file shown, and before and after its versions the diff
 	// compares, which staging its lines picks from; text holds a browsed
 	// or conflicted file's contents and preview an image instead; note
@@ -261,9 +263,22 @@ func (v *View) arrangeFiles(p *filePane) {
 	if p.childAnyKeys != nil {
 		clear(p.childAnyKeys)
 	}
-	p.addedTotal, p.deletedTotal = lineTotals(p.changes.Files)
+	var added, deleted, staged, unstaged int
+	for i := range p.changes.Files {
+		f := &p.changes.Files[i]
+		added += f.Added
+		deleted += f.Deleted
+		if f.Area == AreaStaged {
+			staged++
+		} else if f.Area == AreaUnstaged {
+			unstaged++
+		}
+	}
+	p.addedTotal, p.deletedTotal = added, deleted
+	p.stagedCount, p.unstagedCount = staged, unstaged
 	p.totalsCount = len(p.changes.Files)
 	p.totalsValid = true
+	defer v.invalidateTree()
 	shown := map[string]bool{}
 	for _, key := range p.tree.directories() {
 		if !p.shown[key] && !p.browse {
@@ -573,20 +588,23 @@ func (v *View) fileList(cx *core.Scope, p *filePane, area Area, empty string) co
 	})
 	tree := ui.Tree{Label: v.text("files"), Selection: l.selection, Ref: l.ref, TestID: fmt.Sprint("files-", area), EstimatedSize: 26,
 		Roots: func() []any {
-			v.track()
+			v.trackTree()
 			return p.rootsAny(area)
 		},
 		Children: func(key any) []any {
-			v.track()
+			v.trackTree()
 			return p.childrenAny(key.(string))
 		},
-		Expanded: func(key any) bool { v.track(); return p.open[key.(string)] },
+		Expanded: func(key any) bool { v.trackTree(); return p.open[key.(string)] },
 		OnExpand: func(key any, open bool) {
 			p.open[key.(string)] = open
-			v.invalidate()
+			v.invalidateTree()
+			if v.opts.Invalidate != nil {
+				v.opts.Invalidate()
+			}
 		},
 		RowLabel: func(key any) string {
-			v.track()
+			v.trackTree()
 			if n := p.tree.nodes[key.(string)]; n != nil {
 				return n.name
 			}
@@ -636,22 +654,32 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 		status         byte
 		added, deleted int
 		oldPath, path  string
+		kind           fileKind
 	}
-	look := core.NewMemo(cx, func() fileRowLook {
-		v.track()
+	look := core.NewMemoFunc(cx, func() fileRowLook {
+		v.trackTree()
 		n := p.tree.nodes[key()]
 		if n == nil {
 			return fileRowLook{}
 		}
+		isDir := n.children != nil
+		var kind fileKind
+		if !isDir {
+			kind = fileKindOf(n.name)
+		}
 		return fileRowLook{
 			name:    n.name,
-			isDir:   n.children != nil,
+			isDir:   isDir,
 			status:  n.file.Status,
 			added:   n.file.Added,
 			deleted: n.file.Deleted,
 			oldPath: n.file.OldPath,
 			path:    n.file.Path,
+			kind:    kind,
 		}
+	}, func(a, b fileRowLook) bool {
+		return a.name == b.name && a.isDir == b.isDir && a.status == b.status &&
+			a.added == b.added && a.deleted == b.deleted && a.oldPath == b.oldPath && a.path == b.path
 	})
 	buildRow := func() core.Node {
 		icon := core.Icon{
@@ -660,7 +688,7 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 				if l.isDir {
 					return lucide.Folder()
 				}
-				return fileKindOf(l.name).icon()
+				return l.kind.icon()
 			},
 			Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.NoShrink},
 			StyleFunc: func() core.Style {
@@ -668,9 +696,8 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 				if l.isDir {
 					return core.Style{Color: colors.Muted()}
 				}
-				k := fileKindOf(l.name)
-				if k.color != nil {
-					return core.Style{Color: k.color()}
+				if l.kind.color != nil {
+					return core.Style{Color: l.kind.color()}
 				}
 				return core.Style{Color: colors.Muted()}
 			},

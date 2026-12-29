@@ -135,8 +135,10 @@ func FindLinks(text string, rules []IssueRule) []TextLink {
 		return nil
 	}
 
-	var candidates []linkCandidate
-	var expandBuf []byte
+	var candBuf [8]linkCandidate
+	candidates := candBuf[:0]
+	var expandStack [128]byte
+	expandBuf := expandStack[:0]
 	for ruleIdx, rule := range rules {
 		if strings.TrimSpace(rule.Pattern) == "" || strings.TrimSpace(rule.URLTemplate) == "" {
 			continue

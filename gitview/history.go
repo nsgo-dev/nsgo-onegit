@@ -411,7 +411,11 @@ func (v *View) selectCommit(hash string) {
 		return
 	}
 	v.loadCommitDetail()
-	v.invalidateSelection()
+	if h.open {
+		v.invalidateSelection()
+	} else if v.opts.Invalidate != nil {
+		v.opts.Invalidate()
+	}
 }
 
 // loadCommitDetail reads the selected commit's changed or browsed files when
@@ -1190,48 +1194,37 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(3, 6), FlexShrink: core.NoShrink},
 		Children: []core.Node{tabs, core.Spacer(), toggle},
 	}
-	type detailsKey struct {
-		selected string
-		detail   int
-		rules    []hosting.IssueRule
-	}
-	shown := core.NewMemoFunc(cx, func() detailsKey {
-		v.trackSelection()
-		if !h.open {
-			return detailsKey{}
+	body := core.Show{When: func() bool { v.track(); return h.open }, Then: func(cx *core.Scope) core.Node {
+		type detailViewKind struct {
+			hasCommit bool
+			detail    int
 		}
-		if v.commitIndex(h.selected) < 0 {
-			return detailsKey{}
-		}
-		k := detailsKey{selected: h.selected, detail: h.detail}
-		if h.detail == detailMessage {
-			k.rules = v.effectiveIssueRules()
-		}
-		return k
-	}, func(a, b detailsKey) bool {
-		return a.selected == b.selected && a.detail == b.detail && slices.Equal(a.rules, b.rules)
-	})
-	content := core.Dynamic(func(cx *core.Scope) core.Node {
-		key := shown.Get()
-		var node core.Node
-		cx.Untrack(func() {
-			if key.selected == "" {
-				node = centered(muted(cx, v.text("choose_commit"), 13))
-				return
-			}
-			switch h.detail {
-			case detailChanges:
-				node = v.filesView(cx, h.changes, v.text("no_changes"))
-			case detailFiles:
-				node = v.filesView(cx, h.files, v.text("no_files"))
-			default:
-				i := v.commitIndex(h.selected)
-				node = v.commitMessage(cx, v.repo.commits[i], v.graphColumn(i))
+		kind := core.NewMemo(cx, func() detailViewKind {
+			v.trackSelection()
+			return detailViewKind{
+				hasCommit: v.commitIndex(h.selected) >= 0,
+				detail:    h.detail,
 			}
 		})
-		return node
-	})
-	body := core.Show{When: func() bool { v.track(); return h.open }, Then: func(cx *core.Scope) core.Node {
+		content := core.Dynamic(func(cx *core.Scope) core.Node {
+			k := kind.Get()
+			var node core.Node
+			cx.Untrack(func() {
+				if !k.hasCommit {
+					node = centered(muted(cx, v.text("choose_commit"), 13))
+					return
+				}
+				switch k.detail {
+				case detailChanges:
+					node = v.filesView(cx, h.changes, v.text("no_changes"))
+				case detailFiles:
+					node = v.filesView(cx, h.files, v.text("no_files"))
+				default:
+					node = v.reactiveCommitMessage(cx)
+				}
+			})
+			return node
+		})
 		return core.Group{hairline(cx), content}
 	}}
 	return core.View{
@@ -1249,11 +1242,35 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 	}
 }
 
-// commitMessage shows a commit's author, its committer when another person
-// committed it and the co-authors its message names, above its message,
-// hash, parents and refs in its graph column; choosing a parent selects it.
-func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Node {
+func formatFullCommitDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	var buf [32]byte
+	return string(t.Local().AppendFormat(buf[:0], "2006-01-02 15:04:05 -0700"))
+}
+
+// reactiveCommitMessage renders the selected commit's message pane with
+// granular reactive bindings so switching commits updates author, message,
+// hash, parents, refs and issue links in place without rebuilding the scroll
+// container or static labels.
+func (v *View) reactiveCommitMessage(cx *core.Scope) core.Node {
+	h := &v.history
 	colors := ui.ColorsOf(cx)
+	selected := core.NewMemoFunc(cx, func() Commit {
+		v.trackSelection()
+		if i := v.commitIndex(h.selected); i >= 0 {
+			return v.repo.commits[i]
+		}
+		return Commit{}
+	}, func(a, b Commit) bool {
+		return a.Hash == b.Hash && a.Subject == b.Subject && a.Body == b.Body &&
+			a.Author == b.Author && a.AuthorEmail == b.AuthorEmail &&
+			a.AuthorDate.Equal(b.AuthorDate) &&
+			a.Committer == b.Committer && a.CommitterEmail == b.CommitterEmail &&
+			a.CommitDate.Equal(b.CommitDate) &&
+			slices.Equal(a.Parents, b.Parents) && slices.Equal(a.Refs, b.Refs) && slices.Equal(a.CoAuthors, b.CoAuthors)
+	})
 	field := func(label string, value ...core.Node) core.Node {
 		l := line(label, 12, ui.Regular, colors.Muted)
 		l.Style.Width, l.Style.FlexShrink = core.Pt(88), core.NoShrink
@@ -1261,84 +1278,234 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 		values.Style.FlexGrow, values.Style.FlexShrink, values.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 		return row(12, l, values)
 	}
-	person := func(role, name, email string, date time.Time) core.Node {
+	staticPerson := func(cx *core.Scope, role, name, email string, date time.Time) core.Node {
 		lines := []core.Node{
 			row(6, line(name, 13, ui.Bold, colors.Text), line(role, 11, ui.Regular, colors.Muted)),
 			line(email, 12, ui.Regular, colors.Muted),
 		}
 		if !date.IsZero() {
-			lines = append(lines, line(date.Local().Format("2006-01-02 15:04:05 -0700"), 12, ui.Regular, colors.Muted))
+			lines = append(lines, line(formatFullCommitDate(date), 12, ui.Regular, colors.Muted))
 		}
 		text := core.View{Selectable: true, Style: core.Style{Gap: 2, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: lines}
 		r := row(10, v.avatarView(cx, name, email, 36), text)
 		r.Style.FlexGrow, r.Style.FlexShrink, r.Style.FlexBasis, r.Style.MinWidth = 1, core.Shrink(1), core.Pt(0), core.Pt(0)
 		return r
 	}
-	people := []core.Node{person(v.text("commit_author"), commit.Author, commit.AuthorEmail, commit.AuthorDate)}
-	if commit.Committer != commit.Author || commit.CommitterEmail != commit.AuthorEmail {
-		people = append(people, person(v.text("commit_committer"), commit.Committer, commit.CommitterEmail, commit.CommitDate))
+	authorName := core.Text{
+		ContentFunc: func() string { return selected.Get().Author },
+		MaxLines:    1,
+		Style:       core.Style{FontSize: 13, FontWeight: ui.Bold, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+		StyleFunc:   textStyle(colors.Text),
 	}
-	for _, co := range commit.CoAuthors {
-		people = append(people, person(v.text("commit_co_author"), co.Name, co.Email, time.Time{}))
+	authorEmail := core.Text{
+		ContentFunc: func() string { return selected.Get().AuthorEmail },
+		MaxLines:    1,
+		Style:       core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+		StyleFunc:   textStyle(colors.Muted),
 	}
-	var nodes []core.Node
-	// People sit two to a row, keeping equal widths in a last row of one
-	// when there are more than two.
-	for i := 0; i < len(people); i += 2 {
-		pair := []core.Node{people[i]}
-		if i+1 < len(people) {
-			pair = append(pair, people[i+1])
-		} else if len(people) > 2 {
-			pair = append(pair, core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}})
-		}
-		nodes = append(nodes, row(16, pair...))
-	}
-	nodes = append(nodes, hairline(cx))
-	// The message can be selected and copied.
-	message := []core.Node{core.Text{Content: commit.Subject, Style: core.Style{FontSize: 15, FontWeight: ui.Bold}}}
-	if commit.Body != "" {
-		message = append(message, core.Text{Content: commit.Body, Style: core.Style{FontSize: 13}})
-	}
-	nodes = append(nodes, core.View{Selectable: true, Style: core.Style{Gap: 8}, Children: message}, hairline(cx))
-	hash := line(commit.Hash, 13, ui.Regular, colors.Text)
-	hash.Selectable = core.SelectableOn
-	nodes = append(nodes, field(v.text("commit_hash"), hash))
-	if len(commit.Parents) > 0 {
-		var links []core.Node
-		for _, parent := range commit.Parents {
-			links = append(links, ui.Link{Text: parent[:min(len(parent), 10)], TestID: "parent-" + parent, OnPress: func(core.PressEvent) {
-				wasRef := v.ref != ""
-				v.ref = ""
-				v.revealCommit(parent)
-				if wasRef {
-					v.invalidate()
-				}
-			}})
-		}
-		nodes = append(nodes, field(v.text("commit_parents"), links...))
-	}
-	if len(commit.Refs) > 0 {
-		nodes = append(nodes, field(v.text("commit_refs"), v.refPills(cx, commit.Refs, v.tracking.Upstream, column)...))
-	}
-	if rules := v.effectiveIssueRules(); len(rules) > 0 {
-		fullMsg := commit.Subject
-		if commit.Body != "" {
-			fullMsg += "\n\n" + commit.Body
-		}
-		if links := hosting.FindLinks(fullMsg, rules); len(links) > 0 {
-			chips := make([]core.Node, 0, len(links))
-			var seen map[string]bool
-			if len(links) > 1 {
-				seen = make(map[string]bool, len(links))
+	authorDate := core.Text{
+		ContentFunc: func() string { return formatFullCommitDate(selected.Get().AuthorDate) },
+		MaxLines:    1,
+		Style:       core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+		StyleFunc: func() core.Style {
+			if selected.Get().AuthorDate.IsZero() {
+				return core.Style{Display: core.DisplayNone}
 			}
-			for _, link := range links {
-				if seen != nil {
-					key := link.Label + "\x00" + link.URL
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
+			return core.Style{Color: colors.Muted()}
+		},
+	}
+	authorText := core.View{
+		Selectable: true,
+		Style:      core.Style{Gap: 2, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			row(6, authorName, line(v.text("commit_author"), 11, ui.Regular, colors.Muted)),
+			authorEmail,
+			authorDate,
+		},
+	}
+	authorNode := row(10,
+		v.reactiveAvatar(cx,
+			func() string { return selected.Get().Author },
+			func() string { return selected.Get().AuthorEmail },
+			36,
+		),
+		authorText,
+	)
+	authorNode.Style.FlexGrow, authorNode.Style.FlexShrink, authorNode.Style.FlexBasis, authorNode.Style.MinWidth = 1, core.Shrink(1), core.Pt(0), core.Pt(0)
+
+	type extraPerson struct {
+		role, name, email string
+		date              time.Time
+	}
+	extraPeople := core.NewMemoFunc(cx, func() []extraPerson {
+		c := selected.Get()
+		var extras []extraPerson
+		if c.Committer != c.Author || c.CommitterEmail != c.AuthorEmail {
+			extras = append(extras, extraPerson{v.text("commit_committer"), c.Committer, c.CommitterEmail, c.CommitDate})
+		}
+		for _, co := range c.CoAuthors {
+			extras = append(extras, extraPerson{v.text("commit_co_author"), co.Name, co.Email, time.Time{}})
+		}
+		return extras
+	}, func(a, b []extraPerson) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i].role != b[i].role || a[i].name != b[i].name || a[i].email != b[i].email || !a[i].date.Equal(b[i].date) {
+				return false
+			}
+		}
+		return true
+	})
+	secondPerson := core.Dynamic(func(cx *core.Scope) core.Node {
+		extras := extraPeople.Get()
+		if len(extras) == 0 {
+			return nil
+		}
+		var node core.Node
+		cx.Untrack(func() {
+			p := extras[0]
+			node = staticPerson(cx, p.role, p.name, p.email, p.date)
+		})
+		return node
+	})
+	morePeople := core.Dynamic(func(cx *core.Scope) core.Node {
+		extras := extraPeople.Get()
+		if len(extras) <= 1 {
+			return nil
+		}
+		var node core.Node
+		cx.Untrack(func() {
+			rest := extras[1:]
+			var rows []core.Node
+			for i := 0; i < len(rest); i += 2 {
+				pair := []core.Node{staticPerson(cx, rest[i].role, rest[i].name, rest[i].email, rest[i].date)}
+				if i+1 < len(rest) {
+					pair = append(pair, staticPerson(cx, rest[i+1].role, rest[i+1].name, rest[i+1].email, rest[i+1].date))
+				} else {
+					pair = append(pair, core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}})
 				}
+				rows = append(rows, row(16, pair...))
+			}
+			node = core.Group(rows)
+		})
+		return node
+	})
+
+	subjectNode := core.Text{
+		ContentFunc: func() string { return selected.Get().Subject },
+		Style:       core.Style{FontSize: 15, FontWeight: ui.Bold},
+	}
+	bodyNode := core.Text{
+		ContentFunc: func() string { return selected.Get().Body },
+		Style:       core.Style{FontSize: 13},
+		StyleFunc: func() core.Style {
+			if selected.Get().Body == "" {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		},
+	}
+	hashText := core.Text{
+		ContentFunc: func() string { return selected.Get().Hash },
+		MaxLines:    1,
+		Selectable:  core.SelectableOn,
+		Style:       core.Style{FontSize: 13, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+		StyleFunc:   textStyle(colors.Text),
+	}
+
+	parentsMemo := core.NewMemoFunc(cx, func() []string { return selected.Get().Parents }, slices.Equal)
+	parentsNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		parents := parentsMemo.Get()
+		if len(parents) == 0 {
+			return nil
+		}
+		var node core.Node
+		cx.Untrack(func() {
+			links := make([]core.Node, 0, len(parents))
+			for _, parent := range parents {
+				p := parent
+				links = append(links, ui.Link{Text: p[:min(len(p), 10)], TestID: "parent-" + p, OnPress: func(core.PressEvent) {
+					wasRef := v.ref != ""
+					v.ref = ""
+					v.revealCommit(p)
+					if wasRef {
+						v.invalidate()
+					}
+				}})
+			}
+			node = field(v.text("commit_parents"), links...)
+		})
+		return node
+	})
+
+	type detailRefsKey struct {
+		refs     []string
+		upstream string
+		column   int
+	}
+	refsMemo := core.NewMemoFunc(cx, func() detailRefsKey {
+		v.track()
+		c := selected.Get()
+		if len(c.Refs) == 0 {
+			return detailRefsKey{}
+		}
+		return detailRefsKey{refs: c.Refs, upstream: v.tracking.Upstream, column: v.graphColumn(v.commitIndex(c.Hash))}
+	}, func(a, b detailRefsKey) bool {
+		if len(a.refs) == 0 && len(b.refs) == 0 {
+			return true
+		}
+		return a.upstream == b.upstream && a.column == b.column && slices.Equal(a.refs, b.refs)
+	})
+	refsNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		r := refsMemo.Get()
+		if len(r.refs) == 0 {
+			return nil
+		}
+		var node core.Node
+		cx.Untrack(func() {
+			node = field(v.text("commit_refs"), v.refPills(cx, r.refs, r.upstream, r.column)...)
+		})
+		return node
+	})
+
+	issuesMemo := core.NewMemoFunc(cx, func() []hosting.TextLink {
+		v.track()
+		c := selected.Get()
+		rules := v.effectiveIssueRules()
+		if len(rules) == 0 {
+			return nil
+		}
+		fullMsg := c.Subject
+		if c.Body != "" {
+			fullMsg += "\n\n" + c.Body
+		}
+		links := hosting.FindLinks(fullMsg, rules)
+		if len(links) <= 1 {
+			return links
+		}
+		seen := make(map[string]bool, len(links))
+		dedup := make([]hosting.TextLink, 0, len(links))
+		for _, link := range links {
+			key := link.Label + "\x00" + link.URL
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			dedup = append(dedup, link)
+		}
+		return dedup
+	}, slices.Equal)
+	issuesNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		links := issuesMemo.Get()
+		if len(links) == 0 {
+			return nil
+		}
+		var node core.Node
+		cx.Untrack(func() {
+			chips := make([]core.Node, 0, len(links))
+			for _, link := range links {
 				l := link
 				chips = append(chips, ui.Button{
 					Text: l.Label, Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
@@ -1346,15 +1513,27 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 					OnPress: func() { v.openURL(cx, l.URL) },
 				})
 			}
-			if len(chips) > 0 {
-				nodes = append(nodes, field(v.text("commit_issues"), chips...))
-			}
-		}
+			node = field(v.text("commit_issues"), chips...)
+		})
+		return node
+	})
+
+	nodes := []core.Node{
+		row(16, authorNode, secondPerson),
+		morePeople,
+		hairline(cx),
+		core.View{Selectable: true, Style: core.Style{Gap: 8}, Children: []core.Node{subjectNode, bodyNode}},
+		hairline(cx),
+		field(v.text("commit_hash"), hashText),
+		parentsNode,
+		refsNode,
+		issuesNode,
 	}
 	return core.View{
 		TestID: "commit-message-pane",
 		Style:  ui.FillRest,
 		OnContextMenu: v.menuOn(cx, func() []core.MenuItem {
+			commit := core.Untracked(cx, selected.Get)
 			g := &menuGroups{}
 			g.item(v.text("copy_commit_sha"), false, func() { cx.SetClipboard(commit.Hash) })
 			g.item(v.text("copy_short_sha"), false, func() { cx.SetClipboard(commit.Short) })

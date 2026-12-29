@@ -15,6 +15,14 @@ func (v *View) track() {
 	}
 }
 
+// trackTree subscribes the binding reading it to file-tree structure and
+// expansion changes without waking on unrelated view invalidations.
+func (v *View) trackTree() {
+	if v.treeRev != nil {
+		v.treeRev.Get()
+	}
+}
+
 // trackSelection subscribes the binding reading it to both view changes and
 // commit selection changes, without waking unrelated view bindings when only
 // the selected commit changes.
@@ -42,6 +50,14 @@ func (v *View) invalidate() {
 	}
 	if v.opts.Invalidate != nil {
 		v.opts.Invalidate()
+	}
+}
+
+// invalidateTree notifies bindings that follow file-tree structure or folder
+// expansion changes.
+func (v *View) invalidateTree() {
+	if v.treeRev != nil {
+		v.treeRev.Update(func(n int) int { return n + 1 })
 	}
 }
 

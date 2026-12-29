@@ -361,6 +361,9 @@ func parseGitHubPRList(data []byte) ([]PullRequest, error) {
 		return nil, nil
 	}
 	var raw []ghPRPayload
+	if trimmed[0] == '[' && len(trimmed) > 2 {
+		raw = make([]ghPRPayload, 0, max(4, len(trimmed)/380))
+	}
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return nil, fmt.Errorf("parse GitHub pull requests: %w", err)
 	}
@@ -629,8 +632,8 @@ type glabMRPayload struct {
 	WorkInProgress      bool              `json:"work_in_progress"`
 	Approved            bool              `json:"approved"`
 	DetailedMergeStatus string            `json:"detailed_merge_status"`
-	HeadPipeline        *glabPipeline     `json:"head_pipeline"`
-	Pipeline            *glabPipeline     `json:"pipeline"`
+	HeadPipeline        glabPipeline      `json:"head_pipeline"`
+	Pipeline            glabPipeline      `json:"pipeline"`
 }
 
 type glabAuthorPayload struct {
@@ -648,6 +651,9 @@ func parseGitLabMRList(data []byte) ([]PullRequest, error) {
 		return nil, nil
 	}
 	var raw []glabMRPayload
+	if trimmed[0] == '[' && len(trimmed) > 2 {
+		raw = make([]glabMRPayload, 0, max(4, len(trimmed)/360))
+	}
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return nil, fmt.Errorf("parse GitLab merge requests: %w", err)
 	}
@@ -674,13 +680,13 @@ func (p glabMRPayload) toPullRequest() PullRequest {
 	isDraft := p.Draft || p.WorkInProgress
 	state := parseGLState(p.State, isDraft)
 
-	pipeline := p.HeadPipeline
-	if pipeline == nil {
-		pipeline = p.Pipeline
+	pipelineStatus := p.HeadPipeline.Status
+	if pipelineStatus == "" {
+		pipelineStatus = p.Pipeline.Status
 	}
 	var checks ChecksStatus
-	if pipeline != nil {
-		checks = parseGLPipelineStatus(pipeline.Status)
+	if pipelineStatus != "" {
+		checks = parseGLPipelineStatus(pipelineStatus)
 	}
 
 	var review ReviewDecision

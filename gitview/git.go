@@ -8,10 +8,38 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
+
+var (
+	gitBufPool = sync.Pool{
+		New: func() any { return new(bytes.Buffer) },
+	}
+	gitBuilderPool = sync.Pool{
+		New: func() any { return new(strings.Builder) },
+	}
+	gitStringSlicePool = sync.Pool{
+		New: func() any { s := make([]string, 0, 128); return &s },
+	}
+)
+
+const maxPooledGitBufCap = 2 << 20
+
+func getGitBuf() *bytes.Buffer {
+	b := gitBufPool.Get().(*bytes.Buffer)
+	b.Reset()
+	return b
+}
+
+func putGitBuf(b *bytes.Buffer) {
+	if b.Cap() <= maxPooledGitBufCap {
+		b.Reset()
+		gitBufPool.Put(b)
+	}
+}
 
 // Timeouts bound local reads, full history reads and commands that may reach
 // a remote.
@@ -172,13 +200,39 @@ func (g Git) mergedEnv(env []string) []string {
 	return append(slices.Clone(g.env), env...)
 }
 
+// outputBuf runs git and returns its standard output backed by a pooled buffer.
+// Callers must invoke release once finished reading the returned slice and must
+// not retain references into it after release.
+func (g Git) outputBuf(timeout time.Duration, dir string, args ...string) ([]byte, func(), error) {
+	ctx, cancel := context.WithTimeout(g.context(), timeout)
+	defer cancel()
+	stdout := getGitBuf()
+	stderr := getGitBuf()
+	defer putGitBuf(stderr)
+	err := host.Run(ctx, g.host(), host.Command{Name: "git", Args: args, Dir: dir,
+		Env: g.mergedEnv(nil), Stdout: stdout, Stderr: stderr})
+	if g.onCommand != nil {
+		g.onCommand(args, stdout.String(), stderr.String(), err)
+	}
+	if err != nil {
+		putGitBuf(stdout)
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, nil, errors.New(msg)
+		}
+		return nil, nil, err
+	}
+	return stdout.Bytes(), func() { putGitBuf(stdout) }, nil
+}
+
 // program runs name with env added to g's environment.
 func (g Git) program(timeout time.Duration, name, dir string, input []byte, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(g.context(), timeout)
 	defer cancel()
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	stderr := getGitBuf()
+	defer putGitBuf(stderr)
 	err := host.Run(ctx, g.host(), host.Command{Name: name, Args: args, Dir: dir,
-		Env: g.mergedEnv(env), Stdin: input, Stdout: &stdout, Stderr: &stderr})
+		Env: g.mergedEnv(env), Stdin: input, Stdout: &stdout, Stderr: stderr})
 	if g.onCommand != nil && name == "git" {
 		g.onCommand(args, stdout.String(), stderr.String(), err)
 	}
@@ -192,15 +246,19 @@ func (g Git) program(timeout time.Duration, name, dir string, input []byte, env 
 }
 
 // programString runs name with env added to g's environment, returning stdout
-// via strings.Builder so large Git outputs avoid a full []byte-to-string copy.
+// via a pooled strings.Builder so large Git outputs avoid a full []byte-to-string copy.
 func (g Git) programString(timeout time.Duration, name, dir string, input []byte, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(g.context(), timeout)
 	defer cancel()
-	var stdout strings.Builder
-	var stderr bytes.Buffer
+	stdout := gitBuilderPool.Get().(*strings.Builder)
+	stdout.Reset()
+	stderr := getGitBuf()
+	defer putGitBuf(stderr)
 	err := host.Run(ctx, g.host(), host.Command{Name: name, Args: args, Dir: dir,
-		Env: g.mergedEnv(env), Stdin: input, Stdout: &stdout, Stderr: &stderr})
+		Env: g.mergedEnv(env), Stdin: input, Stdout: stdout, Stderr: stderr})
 	out := stdout.String()
+	stdout.Reset()
+	gitBuilderPool.Put(stdout)
 	if g.onCommand != nil && name == "git" {
 		g.onCommand(args, out, stderr.String(), err)
 	}
@@ -332,6 +390,9 @@ func parseCommits(out string) []Commit {
 		return nil
 	}
 	est := strings.Count(out, "\x00")
+	if out[len(out)-1] != 0 {
+		est++
+	}
 	commits := make([]Commit, 0, est)
 	parentSlab := make([]string, 0, est+est/8)
 	refSlab := make([]string, 0, max(16, est/4))
@@ -419,12 +480,16 @@ func parseCommits(out string) []Commit {
 				coAuthors = coAuthorSlab[start:len(coAuthorSlab):len(coAuthorSlab)]
 			}
 		}
+		body := ""
+		if record != "" {
+			body = strings.TrimSpace(record)
+		}
 		commits = append(commits, Commit{
 			Hash: fields[0], Short: fields[1], Parents: parents, Refs: refs,
 			Author: fields[4], AuthorEmail: fields[5], AuthorDate: authored,
 			Committer: fields[7], CommitterEmail: fields[8], CommitDate: committed,
 			CoAuthors: coAuthors,
-			Subject:   fields[11], Body: strings.TrimSpace(record),
+			Subject:   fields[11], Body: body,
 		})
 	}
 	return commits
@@ -825,29 +890,53 @@ func (g Git) WorktreeStatus(path string) (Changes, error) {
 	}
 	worktree = append(worktree, untracked...)
 	// An unmerged file can appear as both U and M in the worktree diff;
-	// keep one row, preferring the conflict.
+	// keep one row, preferring the conflict. Sorting first lets us
+	// deduplicate adjacent paths in place without allocating a map.
 	if len(worktree) > 1 {
-		byPath := make(map[string]int, len(worktree))
-		n := 0
-		for _, f := range worktree {
-			if idx, ok := byPath[f.Path]; ok {
+		slices.SortStableFunc(worktree, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
+		n := 1
+		for i := 1; i < len(worktree); i++ {
+			f := worktree[i]
+			if f.Path == worktree[n-1].Path {
 				if f.Status == 'U' {
-					worktree[idx] = f
+					worktree[n-1] = f
 				}
 				continue
 			}
-			byPath[f.Path] = n
 			worktree[n] = f
 			n++
 		}
 		worktree = worktree[:n]
-		slices.SortFunc(worktree, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
 	}
 	for _, f := range worktree {
 		f.Area = AreaUnstaged
 		changes.Files = append(changes.Files, f)
 	}
 	return changes, nil
+}
+
+// joinPathsSlab packs joined paths for top + names into a single string
+// allocation on Unix-like hosts when top is clean and non-empty.
+func joinPathsSlab(goos, top string, names []string) (slab string, ok bool) {
+	if goos == "windows" || top == "" {
+		return "", false
+	}
+	topTrim := strings.TrimSuffix(top, "/")
+	total := 0
+	for _, name := range names {
+		if name == "" || name[0] == '/' || strings.Contains(name, "//") || strings.Contains(name, "..") {
+			return "", false
+		}
+		total += len(topTrim) + 1 + len(name)
+	}
+	var b strings.Builder
+	b.Grow(total)
+	for _, name := range names {
+		b.WriteString(topTrim)
+		b.WriteByte('/')
+		b.WriteString(name)
+	}
+	return b.String(), true
 }
 
 // untracked lists the worktree's untracked files at top as additions.
@@ -860,11 +949,7 @@ func (g Git) untracked(top string) ([]FileChange, error) {
 		return nil, nil
 	}
 	est := strings.Count(raw, "\x00")
-	files := make([]FileChange, 0, est)
-	ctx, cancel := context.WithTimeout(g.context(), readTimeout)
-	defer cancel()
-	h := g.host()
-	goos := h.OS()
+	names := make([]string, 0, est)
 	rem := raw
 	for len(rem) > 0 {
 		var name string
@@ -874,10 +959,30 @@ func (g Git) untracked(top string) ([]FileChange, error) {
 			name, rem = rem, ""
 		}
 		if name != "" {
-			full := host.Join(goos, top, host.FromSlash(goos, name))
+			names = append(names, name)
+		}
+	}
+	files := make([]FileChange, 0, len(names))
+	ctx, cancel := context.WithTimeout(g.context(), readTimeout)
+	defer cancel()
+	h := g.host()
+	goos := h.OS()
+	if slab, ok := joinPathsSlab(goos, top, names); ok {
+		prefixLen := len(strings.TrimSuffix(top, "/")) + 1
+		off := 0
+		for _, name := range names {
+			n := prefixLen + len(name)
+			full := slab[off : off+n]
+			off += n
 			files = append(files, FileChange{Path: name, OldPath: name, Status: 'A',
 				Added: textLinesOn(ctx, h, full)})
 		}
+		return files, nil
+	}
+	for _, name := range names {
+		full := host.Join(goos, top, host.FromSlash(goos, name))
+		files = append(files, FileChange{Path: name, OldPath: name, Status: 'A',
+			Added: textLinesOn(ctx, h, full)})
 	}
 	return files, nil
 }
@@ -938,8 +1043,10 @@ func nextNulField(s string) (field, rest string, ok bool) {
 // diffFiles lists the files a diff command reports, with their changed
 // lines. diff is the command and its revisions, as "diff" and a commit.
 func (g Git) diffFiles(top string, diff ...string) ([]FileChange, error) {
-	args := append([]string{"--no-optional-locks"}, diff[0], "--name-status", "-z", "-M")
-	s, err := g.outputString(readTimeout, top, append(args, diff[1:]...)...)
+	var argBuf [8]string
+	args := append(argBuf[:0], "--no-optional-locks", diff[0], "--name-status", "-z", "-M")
+	args = append(args, diff[1:]...)
+	s, err := g.outputString(readTimeout, top, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -982,11 +1089,14 @@ func nextNulFieldBytes(b []byte) (field, rest []byte, ok bool) {
 
 // countLines fills in the changed lines of files, as the diff command reports.
 func (g Git) countLines(top string, files []FileChange, diff []string) error {
-	args := append([]string{"--no-optional-locks"}, diff[0], "--numstat", "-z", "-M")
-	out, err := g.output(readTimeout, top, append(args, diff[1:]...)...)
+	var argBuf [8]string
+	args := append(argBuf[:0], "--no-optional-locks", diff[0], "--numstat", "-z", "-M")
+	args = append(args, diff[1:]...)
+	out, release, err := g.outputBuf(readTimeout, top, args...)
 	if err != nil {
 		return err
 	}
+	defer release()
 	type counts struct{ added, deleted int }
 	var lines map[string]counts
 	inOrder := true
@@ -1351,7 +1461,15 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 		return files, nil
 	}
 	est := strings.Count(out, "\x00")
-	names := make([]string, 0, est)
+	namesPtr := gitStringSlicePool.Get().(*[]string)
+	names := slices.Grow((*namesPtr)[:0], est)
+	defer func() {
+		if cap(names) <= 1<<15 {
+			clear(names)
+			*namesPtr = names[:0]
+			gitStringSlicePool.Put(namesPtr)
+		}
+	}()
 	rem := out
 	sorted := true
 	hasDup := false
@@ -1388,10 +1506,23 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 	h := g.host()
 	goos := h.OS()
 	list := make([]FileChange, 0, len(names))
-	for _, name := range names {
-		full := host.Join(goos, top, host.FromSlash(goos, name))
-		if info, err := h.Lstat(ctx, full); err == nil && !info.IsDir() {
-			list = append(list, FileChange{Path: name, OldPath: name, Status: 'A'})
+	if slab, ok := joinPathsSlab(goos, top, names); ok {
+		prefixLen := len(strings.TrimSuffix(top, "/")) + 1
+		off := 0
+		for _, name := range names {
+			n := prefixLen + len(name)
+			full := slab[off : off+n]
+			off += n
+			if info, err := h.Lstat(ctx, full); err == nil && !info.IsDir() {
+				list = append(list, FileChange{Path: name, OldPath: name, Status: 'A'})
+			}
+		}
+	} else {
+		for _, name := range names {
+			full := host.Join(goos, top, host.FromSlash(goos, name))
+			if info, err := h.Lstat(ctx, full); err == nil && !info.IsDir() {
+				list = append(list, FileChange{Path: name, OldPath: name, Status: 'A'})
+			}
 		}
 	}
 	files.Files = list
@@ -1538,6 +1669,9 @@ func (g Git) Remotes(path string) (Remotes, error) {
 	}
 	est := strings.Count(out, "\n") + 1
 	r.Local = make([]string, 0, max(8, est/2))
+	r.Upstreams = make(map[string]RemoteBranch, max(8, est/2))
+	r.Branches = make(map[string][]string, len(r.Names))
+	perRemote := max(8, est/(2*max(1, len(r.Names))))
 	for len(out) > 0 {
 		var line string
 		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
@@ -1571,7 +1705,11 @@ func (g Git) Remotes(path string) (Remotes, error) {
 		}
 		if remote != "" {
 			if branch := name[len(remote)+1:]; branch != "HEAD" {
-				r.Branches[remote] = append(r.Branches[remote], branch)
+				list := r.Branches[remote]
+				if list == nil {
+					list = make([]string, 0, perRemote)
+				}
+				r.Branches[remote] = append(list, branch)
 			}
 		}
 	}

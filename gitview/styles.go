@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -53,20 +54,39 @@ func codeText(content string, c func() core.Color) core.Text {
 // stops, four columns apart. It suits a line that is cut with an ellipsis,
 // which Windows would draw at codeText's half size, and never copied.
 func spaceTabs(line string) string {
-	if !strings.Contains(line, "\t") {
+	firstTab := strings.IndexByte(line, '\t')
+	if firstTab < 0 {
 		return line
 	}
+	tabCount := strings.Count(line[firstTab:], "\t")
 	var b strings.Builder
+	b.Grow(len(line) + tabCount*3)
 	column := 0
-	for _, r := range line {
-		if r != '\t' {
-			b.WriteRune(r)
-			column++
+	runStart := 0
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c == '\t' {
+			if i > runStart {
+				b.WriteString(line[runStart:i])
+			}
+			n := 4 - column%4
+			b.WriteString("    "[:n])
+			column += n
+			i++
+			runStart = i
 			continue
 		}
-		n := 4 - column%4
-		b.WriteString("    "[:n])
-		column += n
+		if c < utf8.RuneSelf {
+			column++
+			i++
+			continue
+		}
+		_, sz := utf8.DecodeRuneInString(line[i:])
+		column++
+		i += sz
+	}
+	if runStart < len(line) {
+		b.WriteString(line[runStart:])
 	}
 	return b.String()
 }

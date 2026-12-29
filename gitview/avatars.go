@@ -563,12 +563,69 @@ func avatarSourceURI(email string, data []byte) string {
 	return fmt.Sprintf("avatar:%s:%x", avatarHash(email), sum[:8])
 }
 
+var (
+	asciiInitials1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	asciiInitials2 = func() string {
+		var buf [26 * 26 * 2]byte
+		pos := 0
+		for a := byte('A'); a <= 'Z'; a++ {
+			for b := byte('A'); b <= 'Z'; b++ {
+				buf[pos] = a
+				buf[pos+1] = b
+				pos += 2
+			}
+		}
+		return string(buf[:])
+	}()
+)
+
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+func upperASCII(b byte) byte {
+	if b >= 'a' && b <= 'z' {
+		return b - ('a' - 'A')
+	}
+	return b
+}
+
+func formatInitials(r1 rune, hasSecond bool, r2 rune) string {
+	u1 := unicode.ToUpper(r1)
+	if !hasSecond {
+		if u1 >= 'A' && u1 <= 'Z' {
+			idx := int(u1 - 'A')
+			return asciiInitials1[idx : idx+1]
+		}
+		var buf [utf8.UTFMax]byte
+		n := utf8.EncodeRune(buf[:], u1)
+		return string(buf[:n])
+	}
+	u2 := unicode.ToUpper(r2)
+	if u1 >= 'A' && u1 <= 'Z' && u2 >= 'A' && u2 <= 'Z' {
+		idx := (int(u1-'A')*26 + int(u2-'A')) * 2
+		return asciiInitials2[idx : idx+2]
+	}
+	var buf [2 * utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], u1)
+	n += utf8.EncodeRune(buf[n:], u2)
+	return string(buf[:n])
+}
+
 // avatarInitials matches base.Avatar's initials fallback: first letters of
 // the first two words uppercased, or first two letters of a single cased word,
 // or first rune of a caseless script.
 func avatarInitials(name string) string {
 	i := 0
 	for i < len(name) {
+		b := name[i]
+		if b < utf8.RuneSelf {
+			if !isASCIISpace(b) {
+				break
+			}
+			i++
+			continue
+		}
 		r, sz := utf8.DecodeRuneInString(name[i:])
 		if !unicode.IsSpace(r) {
 			break
@@ -578,18 +635,39 @@ func avatarInitials(name string) string {
 	if i >= len(name) {
 		return ""
 	}
-	r1, sz1 := utf8.DecodeRuneInString(name[i:])
+	var r1 rune
+	var sz1 int
+	if name[i] < utf8.RuneSelf {
+		r1, sz1 = rune(name[i]), 1
+	} else {
+		r1, sz1 = utf8.DecodeRuneInString(name[i:])
+	}
 	i += sz1
 
 	var r2 rune
 	hasSecondInFirstWord := false
 	if i < len(name) {
-		nr, nsz := utf8.DecodeRuneInString(name[i:])
-		if !unicode.IsSpace(nr) {
+		var nr rune
+		var nsz int
+		if name[i] < utf8.RuneSelf {
+			nr, nsz = rune(name[i]), 1
+		} else {
+			nr, nsz = utf8.DecodeRuneInString(name[i:])
+		}
+		isSpace := (nr < utf8.RuneSelf && isASCIISpace(byte(nr))) || (nr >= utf8.RuneSelf && unicode.IsSpace(nr))
+		if !isSpace {
 			r2 = nr
 			hasSecondInFirstWord = true
 			i += nsz
 			for i < len(name) {
+				b := name[i]
+				if b < utf8.RuneSelf {
+					if isASCIISpace(b) {
+						break
+					}
+					i++
+					continue
+				}
 				r, sz := utf8.DecodeRuneInString(name[i:])
 				if unicode.IsSpace(r) {
 					break
@@ -600,23 +678,23 @@ func avatarInitials(name string) string {
 	}
 	// Skip whitespace between the first and second word.
 	for i < len(name) {
+		b := name[i]
+		if b < utf8.RuneSelf {
+			if !isASCIISpace(b) {
+				return formatInitials(r1, true, rune(upperASCII(b)))
+			}
+			i++
+			continue
+		}
 		r, sz := utf8.DecodeRuneInString(name[i:])
 		if !unicode.IsSpace(r) {
-			// Found a second word: return upper(first[0]) + upper(second[0]).
-			var buf [2 * utf8.UTFMax]byte
-			n := utf8.EncodeRune(buf[:], unicode.ToUpper(r1))
-			n += utf8.EncodeRune(buf[n:], unicode.ToUpper(r))
-			return string(buf[:n])
+			return formatInitials(r1, true, r)
 		}
 		i += sz
 	}
 	// Single word.
-	var buf [2 * utf8.UTFMax]byte
-	n := utf8.EncodeRune(buf[:], unicode.ToUpper(r1))
-	if hasSecondInFirstWord && (unicode.IsUpper(r1) || unicode.IsLower(r1)) {
-		n += utf8.EncodeRune(buf[n:], unicode.ToUpper(r2))
-	}
-	return string(buf[:n])
+	useSecond := hasSecondInFirstWord && ((r1 >= 'A' && r1 <= 'Z') || (r1 >= 'a' && r1 <= 'z') || (r1 >= utf8.RuneSelf && (unicode.IsUpper(r1) || unicode.IsLower(r1))))
+	return formatInitials(r1, useSecond, r2)
 }
 
 var alwaysHiddenA11y = func() bool { return true }

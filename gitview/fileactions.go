@@ -139,6 +139,7 @@ func (v *View) setFilePaneExpanded(p *filePane, area Area, open bool) {
 			p.open[k] = open
 		}
 	}
+	v.invalidateTree()
 	v.invalidate()
 }
 
@@ -421,6 +422,7 @@ func (v *View) revealPaneFile(p *filePane, file string) {
 	for _, dir := range p.tree.ancestors(key) {
 		p.open[dir] = true
 	}
+	v.invalidateTree()
 	p.selected = key
 	if s := p.lists[keyArea(key)].selection; s != nil {
 		s.Set(key)

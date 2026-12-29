@@ -6,8 +6,88 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type refTreeScratch struct {
+	dirs     []*refNode
+	head     []int32
+	tail     []int32
+	count    []int32
+	edgeNode []*refNode
+	edgeNext []int32
+}
+
+var refTreeScratchPool = sync.Pool{
+	New: func() any { return &refTreeScratch{} },
+}
+
+func getRefTreeScratch(root *refNode) *refTreeScratch {
+	sc := refTreeScratchPool.Get().(*refTreeScratch)
+	sc.dirs = append(sc.dirs[:0], root)
+	sc.head = append(sc.head[:0], -1)
+	sc.tail = append(sc.tail[:0], -1)
+	sc.count = append(sc.count[:0], 0)
+	sc.edgeNode = sc.edgeNode[:0]
+	sc.edgeNext = sc.edgeNext[:0]
+	return sc
+}
+
+func putRefTreeScratch(sc *refTreeScratch) {
+	const maxItems = 1 << 15
+	if cap(sc.dirs) > maxItems {
+		sc.dirs = nil
+	} else {
+		clear(sc.dirs)
+		sc.dirs = sc.dirs[:0]
+	}
+	if cap(sc.head) > maxItems {
+		sc.head = nil
+	}
+	if cap(sc.tail) > maxItems {
+		sc.tail = nil
+	}
+	if cap(sc.count) > maxItems {
+		sc.count = nil
+	}
+	if cap(sc.edgeNode) > maxItems {
+		sc.edgeNode = nil
+	} else {
+		clear(sc.edgeNode)
+		sc.edgeNode = sc.edgeNode[:0]
+	}
+	if cap(sc.edgeNext) > maxItems {
+		sc.edgeNext = nil
+	}
+	refTreeScratchPool.Put(sc)
+}
+
+func (sc *refTreeScratch) addFolder(n *refNode) int32 {
+	id := int32(len(sc.dirs))
+	sc.dirs = append(sc.dirs, n)
+	sc.head = append(sc.head, -1)
+	sc.tail = append(sc.tail, -1)
+	sc.count = append(sc.count, 0)
+	return id
+}
+
+func (sc *refTreeScratch) addChild(parentID int32, child *refNode) {
+	edgeID := int32(len(sc.edgeNode))
+	sc.edgeNode = append(sc.edgeNode, child)
+	sc.edgeNext = append(sc.edgeNext, -1)
+	if sc.head[parentID] < 0 {
+		sc.head[parentID] = edgeID
+	} else {
+		sc.edgeNext[sc.tail[parentID]] = edgeID
+	}
+	sc.tail[parentID] = edgeID
+	sc.count[parentID]++
+}
+
+var filterRefsStackPool = sync.Pool{
+	New: func() any { s := make([]*refNode, 0, 64); return &s },
+}
 
 // refTrees arrange the refs pane's branches, remote branches and tags by the
 // folders of their names.
@@ -119,40 +199,46 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 	if len(refs) == 0 {
 		return []*refNode{}
 	}
-	root := &refNode{children: make([]*refNode, 0, min(len(refs), 16))}
-	folders := make(map[string]*refNode, max(8, len(refs)/4))
-	folders[""] = root
+	var root refNode
+	folders := make(map[string]int32, max(8, len(refs)/4))
+	folders[""] = 0
 	leafSlab := make([]refNode, len(refs))
-	var folderSlab []refNode
+	folderSlab := make([]refNode, 16)
 	allocFolder := func() *refNode {
 		if len(folderSlab) == 0 {
-			folderSlab = make([]refNode, 32)
+			folderSlab = make([]refNode, 16)
 		}
 		n := &folderSlab[0]
 		folderSlab = folderSlab[1:]
 		return n
 	}
+	sc := getRefTreeScratch(&root)
+	defer putRefTreeScratch(sc)
+
 	for idx, ref := range refs {
-		parent := root
+		var parentID int32
 		lastSlash := -1
 		for i := range len(ref.Name) {
 			if ref.Name[i] != '/' {
 				continue
 			}
 			path := ref.Name[:i]
-			folder := folders[path]
-			if folder == nil {
+			folderID, exists := folders[path]
+			var folder *refNode
+			if !exists {
 				folder = allocFolder()
 				folder.name = ref.Name[lastSlash+1 : i]
 				folder.path = path
-				folder.children = make([]*refNode, 0, 4)
-				folders[path] = folder
-				parent.children = append(parent.children, folder)
+				folderID = sc.addFolder(folder)
+				folders[path] = folderID
+				sc.addChild(parentID, folder)
+			} else {
+				folder = sc.dirs[folderID]
 			}
 			if ref.Date.After(folder.date) {
 				folder.date = ref.Date
 			}
-			parent = folder
+			parentID = folderID
 			lastSlash = i
 		}
 		leaf := &leafSlab[idx]
@@ -163,12 +249,27 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 		leaf.ahead = ref.Ahead
 		leaf.behind = ref.Behind
 		leaf.date = ref.Date
-		parent.children = append(parent.children, leaf)
+		sc.addChild(parentID, leaf)
 	}
-	for _, folder := range folders {
-		if len(folder.children) > 1 {
-			sortRefChildren(folder.children, sortByDate)
+	childSlab := make([]*refNode, len(sc.edgeNode))
+	off := 0
+	for id, folder := range sc.dirs {
+		cnt := int(sc.count[id])
+		if cnt == 0 {
+			folder.children = []*refNode{}
+			continue
 		}
+		ch := childSlab[off : off+cnt : off+cnt]
+		k := 0
+		for e := sc.head[id]; e >= 0; e = sc.edgeNext[e] {
+			ch[k] = sc.edgeNode[e]
+			k++
+		}
+		if cnt > 1 {
+			sortRefChildren(ch, sortByDate)
+		}
+		folder.children = ch
+		off += cnt
 	}
 	return root.children
 }
@@ -234,24 +335,69 @@ func filterRefs(nodes []*refNode, query string) []*refNode {
 	if query == "" {
 		return nodes
 	}
-	return filterRefsLower(nodes, query, isASCII(query))
+	stackPtr := filterRefsStackPool.Get().(*[]*refNode)
+	state := filterRefsState{
+		lowerQuery: query,
+		asciiQuery: isASCII(query),
+		stack:      (*stackPtr)[:0],
+	}
+	out := state.filter(nodes)
+	if cap(state.stack) <= 1<<14 {
+		clear(state.stack)
+		*stackPtr = state.stack[:0]
+		filterRefsStackPool.Put(stackPtr)
+	}
+	return out
 }
 
-func filterRefsLower(nodes []*refNode, lowerQuery string, asciiQuery bool) []*refNode {
-	var kept []*refNode
+type filterRefsState struct {
+	lowerQuery string
+	asciiQuery bool
+	stack      []*refNode
+	folderSlab []refNode
+	ptrSlab    []*refNode
+}
+
+func (st *filterRefsState) allocFolder(src *refNode, children []*refNode) *refNode {
+	if len(st.folderSlab) == 0 {
+		st.folderSlab = make([]refNode, 12)
+	}
+	f := &st.folderSlab[0]
+	st.folderSlab = st.folderSlab[1:]
+	*f = *src
+	f.children = children
+	return f
+}
+
+func (st *filterRefsState) allocSlice(items []*refNode) []*refNode {
+	n := len(items)
+	if len(st.ptrSlab) < n {
+		st.ptrSlab = make([]*refNode, max(32, n))
+	}
+	out := st.ptrSlab[:n:n]
+	copy(out, items)
+	st.ptrSlab = st.ptrSlab[n:]
+	return out
+}
+
+func (st *filterRefsState) filter(nodes []*refNode) []*refNode {
+	mark := len(st.stack)
 	for _, n := range nodes {
 		if n.children == nil {
-			if containsFoldPrepared(n.path, lowerQuery, asciiQuery) {
-				kept = append(kept, n)
+			if containsFoldPrepared(n.path, st.lowerQuery, st.asciiQuery) {
+				st.stack = append(st.stack, n)
 			}
 			continue
 		}
-		if children := filterRefsLower(n.children, lowerQuery, asciiQuery); len(children) > 0 {
-			folder := *n
-			folder.children = children
-			kept = append(kept, &folder)
+		if children := st.filter(n.children); len(children) > 0 {
+			st.stack = append(st.stack, st.allocFolder(n, children))
 		}
 	}
+	if len(st.stack) == mark {
+		return nil
+	}
+	kept := st.allocSlice(st.stack[mark:])
+	st.stack = st.stack[:mark]
 	return kept
 }
 
@@ -281,34 +427,63 @@ func containsFoldPrepared(s, lowerQuery string, asciiQuery bool) bool {
 		return false
 	}
 	q0 := lowerQuery[0]
-	q0Upper := q0
-	if q0 >= 'a' && q0 <= 'z' {
-		q0Upper = q0 - ('a' - 'A')
-	}
 	limit := len(s) - n
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 0x80 {
-			return strings.Contains(strings.ToLower(s), lowerQuery)
+	if q0 >= 'a' && q0 <= 'z' {
+		for i := 0; i <= limit; i++ {
+			c := s[i]
+			if c >= 0x80 {
+				return strings.Contains(strings.ToLower(s), lowerQuery)
+			}
+			if (c | 0x20) == q0 {
+				match := true
+				for j := 1; j < n; j++ {
+					sc := s[i+j]
+					if sc >= 0x80 {
+						return strings.Contains(strings.ToLower(s), lowerQuery)
+					}
+					if sc >= 'A' && sc <= 'Z' {
+						sc += 'a' - 'A'
+					}
+					if sc != lowerQuery[j] {
+						match = false
+						break
+					}
+				}
+				if match {
+					return true
+				}
+			}
 		}
-		if i <= limit && (c == q0 || c == q0Upper) {
-			match := true
-			for j := 1; j < n; j++ {
-				sc := s[i+j]
-				if sc >= 0x80 {
-					return strings.Contains(strings.ToLower(s), lowerQuery)
+	} else {
+		for i := 0; i <= limit; i++ {
+			c := s[i]
+			if c >= 0x80 {
+				return strings.Contains(strings.ToLower(s), lowerQuery)
+			}
+			if c == q0 {
+				match := true
+				for j := 1; j < n; j++ {
+					sc := s[i+j]
+					if sc >= 0x80 {
+						return strings.Contains(strings.ToLower(s), lowerQuery)
+					}
+					if sc >= 'A' && sc <= 'Z' {
+						sc += 'a' - 'A'
+					}
+					if sc != lowerQuery[j] {
+						match = false
+						break
+					}
 				}
-				if sc >= 'A' && sc <= 'Z' {
-					sc += 'a' - 'A'
-				}
-				if sc != lowerQuery[j] {
-					match = false
-					break
+				if match {
+					return true
 				}
 			}
-			if match {
-				return true
-			}
+		}
+	}
+	for i := limit + 1; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerQuery)
 		}
 	}
 	return false

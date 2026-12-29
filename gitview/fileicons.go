@@ -103,7 +103,61 @@ var fileExtensions = map[string]fileKind{
 
 // fileKindOf chooses a file's icon by its name, then its extension.
 func fileKindOf(name string) fileKind {
-	lower := strings.ToLower(path.Base(name))
+	base := name
+	if strings.IndexByte(base, '/') >= 0 {
+		base = path.Base(base)
+	}
+	// Fast path: lowercase ASCII basenames into a stack buffer to avoid
+	// allocating a heap string on mixed-case names like README.md or Handler.go.
+	var lowerBuf [64]byte
+	if len(base) <= len(lowerBuf) {
+		ascii := true
+		hasUpper := false
+		for i := 0; i < len(base); i++ {
+			c := base[i]
+			if c >= 0x80 {
+				ascii = false
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				hasUpper = true
+				c += 'a' - 'A'
+			}
+			lowerBuf[i] = c
+		}
+		if ascii {
+			if !hasUpper {
+				return fileKindFromLower(base)
+			}
+			lb := lowerBuf[:len(base)]
+			if k, ok := fileNames[string(lb)]; ok {
+				return k
+			}
+			switch {
+			case len(lb) >= 5 && string(lb[:5]) == ".env.":
+				return fileNames[".env"]
+			case len(lb) >= 7 && (string(lb[:7]) == "license" || string(lb[:7]) == "licence"):
+				return fileNames["license"]
+			case len(lb) >= 7 && string(lb[:7]) == "readme.":
+				return fileNames["readme.md"]
+			case len(lb) >= 8 && string(lb[len(lb)-8:]) == "_test.go":
+				return fileKind{lucide.FileCheck, goColor}
+			}
+			for i := len(lb) - 1; i >= 0; i-- {
+				if lb[i] == '.' {
+					if k, ok := fileExtensions[string(lb[i:])]; ok {
+						return k
+					}
+					break
+				}
+			}
+			return fileKind{lucide.File, nil}
+		}
+	}
+	return fileKindFromLower(strings.ToLower(base))
+}
+
+func fileKindFromLower(lower string) fileKind {
 	if k, ok := fileNames[lower]; ok {
 		return k
 	}
@@ -117,8 +171,13 @@ func fileKindOf(name string) fileKind {
 	case strings.HasSuffix(lower, "_test.go"):
 		return fileKind{lucide.FileCheck, goColor}
 	}
-	if k, ok := fileExtensions[path.Ext(lower)]; ok {
-		return k
+	for i := len(lower) - 1; i >= 0; i-- {
+		if lower[i] == '.' {
+			if k, ok := fileExtensions[lower[i:]]; ok {
+				return k
+			}
+			break
+		}
 	}
 	return fileKind{lucide.File, nil}
 }

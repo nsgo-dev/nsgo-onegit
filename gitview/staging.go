@@ -77,8 +77,13 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 			suffixStartNew = len(midNew) - keep
 		}
 	}
-	a := bytes.Split(midOld[:suffixStartOld], []byte("\n"))
-	b := bytes.Split(midNew[:suffixStartNew], []byte("\n"))
+	sc := getMyersScratch()
+	defer putMyersScratch(sc)
+
+	sc.linesA = appendSplitLines(sc.linesA, midOld[:suffixStartOld])
+	sc.linesB = appendSplitLines(sc.linesB, midNew[:suffixStartNew])
+	a := sc.linesA
+	b := sc.linesB
 	out := make([]byte, 0, max(len(old), len(new)))
 	first := true
 	if prefixBytes > 0 {
@@ -93,7 +98,7 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 		out = append(out, line...)
 	}
 	at := 0
-	for _, h := range lineHunks(a, b) {
+	for _, h := range lineHunksWithScratch(sc, a, b) {
 		for i := at; i < h.OldStart; i++ {
 			appendLine(a[i])
 		}
@@ -298,6 +303,14 @@ func regionAction(cx *core.Scope, label string, disabled func() bool, press func
 
 // areaFileCount counts the files in the pane's area without allocating.
 func areaFileCount(p *filePane, area Area) int {
+	if p.totalsValid && p.totalsCount == len(p.changes.Files) {
+		switch area {
+		case AreaStaged:
+			return p.stagedCount
+		case AreaUnstaged:
+			return p.unstagedCount
+		}
+	}
 	n := 0
 	for i := range p.changes.Files {
 		if p.changes.Files[i].Area == area {
@@ -691,6 +704,17 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		v.watch()
 		return subjectLength(v.messages[v.path])
 	})
+	subjectTone := core.NewMemo(cx, func() uint8 {
+		n := subjectLen.Get()
+		switch {
+		case n > 72:
+			return 2
+		case n > 50:
+			return 1
+		default:
+			return 0
+		}
+	})
 	subjectCount := core.Text{TestID: "commit-subject-count", MaxLines: 1,
 		ContentFunc: func() string {
 			n := subjectLen.Get()
@@ -701,11 +725,10 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		},
 		Style: core.Style{FontSize: 11, FontVariant: core.FontTabularNums, FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
-			n := subjectLen.Get()
-			switch {
-			case n > 72:
+			switch subjectTone.Get() {
+			case 2:
 				return core.Style{Color: colors.Danger(), FontWeight: ui.Bold}
-			case n > 50:
+			case 1:
 				return core.Style{Color: colors.Warn(), FontWeight: ui.Medium}
 			default:
 				return core.Style{Color: colors.Muted()}
@@ -739,7 +762,9 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		v.invalidate()
 		v.edited()
 	}}
-	commit := ui.Button{Variant: ui.ButtonPrimary, Flex: 1, TestID: "commit", Disabled: v.is(func() bool { return !ready() }),
+	commitDisabled := core.NewMemo(cx, func() bool { v.watch(); return !ready() })
+	pushDisabled := core.NewMemo(cx, func() bool { v.watch(); return !ready() || v.tracking.Branch == "" })
+	commit := ui.Button{Variant: ui.ButtonPrimary, Flex: 1, TestID: "commit", Disabled: commitDisabled.Get,
 		Text: v.text("commit"), OnPress: func() {
 			if ready() {
 				v.commit(false)
@@ -747,7 +772,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		}}
 	label := core.NewMemo(cx, func() bool { v.track(); return v.amend })
 	push := ui.Button{Variant: ui.ButtonSecondary, Text: v.text("commit_and_push"), TestID: "commit-and-push",
-		Disabled: v.is(func() bool { return !ready() || v.tracking.Branch == "" }), OnPress: func() {
+		Disabled: pushDisabled.Get, OnPress: func() {
 			if ready() && v.tracking.Branch != "" {
 				v.commit(true)
 			}
