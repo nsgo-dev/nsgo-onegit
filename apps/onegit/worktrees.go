@@ -57,8 +57,8 @@ func listWorktrees(ctx context.Context, path string) ([]worktree, error) {
 }
 
 func parseWorktrees(output string) ([]worktree, error) {
-	var result []worktree
-	for _, field := range strings.Split(output, "\x00") {
+	result := make([]worktree, 0, 4)
+	for field := range strings.SplitSeq(output, "\x00") {
 		key, value, _ := strings.Cut(field, " ")
 		if key == "worktree" {
 			if value == "" {

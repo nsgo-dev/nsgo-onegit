@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
@@ -168,14 +167,13 @@ type logAggregator struct {
 	keyBuf         []byte
 	lastRawAuthor  []byte
 	lastAuthor     *authorAccum
+	lastRawTime    []byte
+	lastTime       time.Time
+	hasLastTime    bool
 	hasLastMonth   bool
 	lastMonthKey   uint32
 	lastMonthCount int
 	hasFirst       bool
-	firstUnix      int64
-	firstNsec      int32
-	lastUnix       int64
-	lastNsec       int32
 }
 
 func newLogAggregator() logAggregator {
@@ -184,6 +182,7 @@ func newLogAggregator() logAggregator {
 		months:        make(map[uint32]int, 16),
 		keyBuf:        make([]byte, 0, 64),
 		lastRawAuthor: make([]byte, 0, 64),
+		lastRawTime:   make([]byte, 0, 32),
 	}
 }
 
@@ -191,257 +190,6 @@ var statsReaderPool = sync.Pool{
 	New: func() any {
 		return bufio.NewReaderSize(nil, 32*1024)
 	},
-}
-
-var statsFixedZones [2880]atomic.Pointer[time.Location]
-
-func statsFixedZone(offsetMin int) *time.Location {
-	idx := offsetMin + 1440
-	if idx < 0 || idx >= len(statsFixedZones) {
-		return time.FixedZone("", offsetMin*60)
-	}
-	if loc := statsFixedZones[idx].Load(); loc != nil {
-		return loc
-	}
-	loc := time.FixedZone("", offsetMin*60)
-	statsFixedZones[idx].Store(loc)
-	return loc
-}
-
-func parse2Bytes(a, b byte) (int, bool) {
-	if a < '0' || a > '9' || b < '0' || b > '9' {
-		return 0, false
-	}
-	return int(a-'0')*10 + int(b-'0'), true
-}
-
-func daysInMonth(year, month int) int {
-	switch month {
-	case 4, 6, 9, 11:
-		return 30
-	case 2:
-		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
-			return 29
-		}
-		return 28
-	default:
-		return 31
-	}
-}
-
-// civilDaysFromEpoch returns the number of days since 1970-01-01 (Howard Hinnant's algorithm).
-func civilDaysFromEpoch(y, m, d int) int64 {
-	if m <= 2 {
-		y--
-	}
-	era := y / 400
-	if y < 0 && y%400 != 0 {
-		era--
-	}
-	yoe := y - era*400
-	mp := m - 3
-	if mp < 0 {
-		mp += 12
-	}
-	doy := (153*mp+2)/5 + d - 1
-	doe := yoe*365 + yoe/4 - yoe/100 + doy
-	return int64(era)*146097 + int64(doe) - 719468
-}
-
-type parsedCommitTime struct {
-	unixSec   int64
-	nsec      int32
-	year      int
-	month     int
-	weekday   int
-	hour      int
-	offsetMin int
-	fallback  time.Time
-	hasTime   bool
-}
-
-func (p parsedCommitTime) toTime() time.Time {
-	if p.hasTime {
-		return p.fallback
-	}
-	loc := time.UTC
-	if p.offsetMin != 0 {
-		loc = statsFixedZone(p.offsetMin)
-	}
-	return time.Unix(p.unixSec, int64(p.nsec)).In(loc)
-}
-
-func parseRFC3339FastStats(b []byte) (parsedCommitTime, error) {
-	n := len(b)
-	if (n != 20 && n != 25) || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
-		ts, err := time.Parse(time.RFC3339, string(b))
-		if err != nil {
-			return parsedCommitTime{}, err
-		}
-		return parsedCommitTime{
-			unixSec:  ts.Unix(),
-			nsec:     int32(ts.Nanosecond()),
-			year:     ts.Year(),
-			month:    int(ts.Month()),
-			weekday:  int(ts.Weekday()),
-			hour:     ts.Hour(),
-			fallback: ts,
-			hasTime:  true,
-		}, nil
-	}
-	y1, ok1 := parse2Bytes(b[0], b[1])
-	y2, ok2 := parse2Bytes(b[2], b[3])
-	mon, ok3 := parse2Bytes(b[5], b[6])
-	day, ok4 := parse2Bytes(b[8], b[9])
-	hour, ok5 := parse2Bytes(b[11], b[12])
-	min, ok6 := parse2Bytes(b[14], b[15])
-	sec, ok7 := parse2Bytes(b[17], b[18])
-	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
-		ts, err := time.Parse(time.RFC3339, string(b))
-		if err != nil {
-			return parsedCommitTime{}, err
-		}
-		return parsedCommitTime{
-			unixSec:  ts.Unix(),
-			nsec:     int32(ts.Nanosecond()),
-			year:     ts.Year(),
-			month:    int(ts.Month()),
-			weekday:  int(ts.Weekday()),
-			hour:     ts.Hour(),
-			fallback: ts,
-			hasTime:  true,
-		}, nil
-	}
-	year := y1*100 + y2
-	if mon < 1 || mon > 12 || day < 1 || day > daysInMonth(year, mon) || hour > 23 || min > 59 || sec > 59 {
-		ts, err := time.Parse(time.RFC3339, string(b))
-		if err != nil {
-			return parsedCommitTime{}, err
-		}
-		return parsedCommitTime{
-			unixSec:  ts.Unix(),
-			nsec:     int32(ts.Nanosecond()),
-			year:     ts.Year(),
-			month:    int(ts.Month()),
-			weekday:  int(ts.Weekday()),
-			hour:     ts.Hour(),
-			fallback: ts,
-			hasTime:  true,
-		}, nil
-	}
-	offsetMin := 0
-	if n == 20 {
-		if b[19] != 'Z' {
-			ts, err := time.Parse(time.RFC3339, string(b))
-			if err != nil {
-				return parsedCommitTime{}, err
-			}
-			return parsedCommitTime{
-				unixSec:  ts.Unix(),
-				nsec:     int32(ts.Nanosecond()),
-				year:     ts.Year(),
-				month:    int(ts.Month()),
-				weekday:  int(ts.Weekday()),
-				hour:     ts.Hour(),
-				fallback: ts,
-				hasTime:  true,
-			}, nil
-		}
-	} else {
-		sign := 1
-		switch b[19] {
-		case '+':
-		case '-':
-			sign = -1
-		default:
-			ts, err := time.Parse(time.RFC3339, string(b))
-			if err != nil {
-				return parsedCommitTime{}, err
-			}
-			return parsedCommitTime{
-				unixSec:  ts.Unix(),
-				nsec:     int32(ts.Nanosecond()),
-				year:     ts.Year(),
-				month:    int(ts.Month()),
-				weekday:  int(ts.Weekday()),
-				hour:     ts.Hour(),
-				fallback: ts,
-				hasTime:  true,
-			}, nil
-		}
-		if b[22] != ':' {
-			ts, err := time.Parse(time.RFC3339, string(b))
-			if err != nil {
-				return parsedCommitTime{}, err
-			}
-			return parsedCommitTime{
-				unixSec:  ts.Unix(),
-				nsec:     int32(ts.Nanosecond()),
-				year:     ts.Year(),
-				month:    int(ts.Month()),
-				weekday:  int(ts.Weekday()),
-				hour:     ts.Hour(),
-				fallback: ts,
-				hasTime:  true,
-			}, nil
-		}
-		tzH, okH := parse2Bytes(b[20], b[21])
-		tzM, okM := parse2Bytes(b[23], b[24])
-		if !okH || !okM || tzH > 23 || tzM > 59 {
-			ts, err := time.Parse(time.RFC3339, string(b))
-			if err != nil {
-				return parsedCommitTime{}, err
-			}
-			return parsedCommitTime{
-				unixSec:  ts.Unix(),
-				nsec:     int32(ts.Nanosecond()),
-				year:     ts.Year(),
-				month:    int(ts.Month()),
-				weekday:  int(ts.Weekday()),
-				hour:     ts.Hour(),
-				fallback: ts,
-				hasTime:  true,
-			}, nil
-		}
-		offsetMin = sign * (tzH*60 + tzM)
-	}
-	days := civilDaysFromEpoch(year, mon, day)
-	wd := int((days + 4) % 7)
-	if wd < 0 {
-		wd += 7
-	}
-	unixSec := days*86400 + int64(hour*3600+min*60+sec) - int64(offsetMin*60)
-	return parsedCommitTime{
-		unixSec:   unixSec,
-		year:      year,
-		month:     mon,
-		weekday:   wd,
-		hour:      hour,
-		offsetMin: offsetMin,
-	}, nil
-}
-
-func trimSpaceBytes(b []byte) []byte {
-	n := len(b)
-	if n == 0 {
-		return b
-	}
-	if b[0] > ' ' && b[0] < 0x80 && b[n-1] > ' ' && b[n-1] < 0x80 {
-		return b
-	}
-	start := 0
-	for start < n && (b[start] == ' ' || b[start] == '\t' || b[start] == '\n' || b[start] == '\r') {
-		start++
-	}
-	end := n
-	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\n' || b[end-1] == '\r') {
-		end--
-	}
-	b = b[start:end]
-	if len(b) > 0 && (b[0] >= 0x80 || b[len(b)-1] >= 0x80) {
-		return bytes.TrimSpace(b)
-	}
-	return b
 }
 
 func (a *logAggregator) addRecord(rec []byte) error {
@@ -463,41 +211,43 @@ func (a *logAggregator) addRecord(rec []byte) error {
 	if sep2 < 0 {
 		return fmt.Errorf("malformed git log record: %q", string(rec))
 	}
-	nameBytes := trimSpaceBytes(rec[:sep1])
-	emailBytes := trimSpaceBytes(rest[:sep2])
+	nameBytes := bytes.TrimSpace(rec[:sep1])
+	emailBytes := bytes.TrimSpace(rest[:sep2])
 	timeBytes := rest[sep2+1:]
 	if sep3 := bytes.IndexByte(timeBytes, '\x1f'); sep3 >= 0 {
 		timeBytes = timeBytes[:sep3]
 	}
-	timeBytes = trimSpaceBytes(timeBytes)
+	timeBytes = bytes.TrimSpace(timeBytes)
 
-	pt, parseErr := parseRFC3339FastStats(timeBytes)
-	if parseErr != nil {
-		return fmt.Errorf("parse commit timestamp %q: %w", string(timeBytes), parseErr)
+	var ts time.Time
+	if a.hasLastTime && bytes.Equal(timeBytes, a.lastRawTime) {
+		ts = a.lastTime
+	} else {
+		if err := ts.UnmarshalText(timeBytes); err != nil {
+			return fmt.Errorf("parse commit timestamp %q: %w", string(timeBytes), err)
+		}
+		a.hasLastTime = true
+		a.lastTime = ts
+		a.lastRawTime = append(a.lastRawTime[:0], timeBytes...)
 	}
 
 	a.stats.TotalCommits++
 	if !a.hasFirst {
 		a.hasFirst = true
-		a.firstUnix, a.firstNsec = pt.unixSec, pt.nsec
-		a.lastUnix, a.lastNsec = pt.unixSec, pt.nsec
-		ts := pt.toTime()
 		a.stats.FirstCommit = ts
 		a.stats.LastCommit = ts
 	} else {
-		if pt.unixSec < a.firstUnix || (pt.unixSec == a.firstUnix && pt.nsec < a.firstNsec) {
-			a.firstUnix, a.firstNsec = pt.unixSec, pt.nsec
-			a.stats.FirstCommit = pt.toTime()
+		if ts.Before(a.stats.FirstCommit) {
+			a.stats.FirstCommit = ts
 		}
-		if pt.unixSec > a.lastUnix || (pt.unixSec == a.lastUnix && pt.nsec > a.lastNsec) {
-			a.lastUnix, a.lastNsec = pt.unixSec, pt.nsec
-			a.stats.LastCommit = pt.toTime()
+		if ts.After(a.stats.LastCommit) {
+			a.stats.LastCommit = ts
 		}
 	}
 
-	a.stats.ByWeekday[pt.weekday]++
-	a.stats.ByHour[pt.hour]++
-	mk := uint32(pt.year)*12 + uint32(pt.month-1)
+	a.stats.ByWeekday[ts.Weekday()]++
+	a.stats.ByHour[ts.Hour()]++
+	mk := uint32(ts.Year())*12 + uint32(ts.Month()-1)
 	if a.hasLastMonth && mk == a.lastMonthKey {
 		a.lastMonthCount++
 	} else {
@@ -748,7 +498,7 @@ func Benchmark(ctx context.Context, repoPath string, opts Options) (BenchmarkRes
 		} else {
 			line, rem = rem, nil
 		}
-		if len(trimSpaceBytes(line)) > 0 {
+		if len(bytes.TrimSpace(line)) > 0 {
 			res.RefCount++
 		}
 	}

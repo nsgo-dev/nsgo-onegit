@@ -15,7 +15,7 @@ func (v *View) SetLanguage(tag string) {
 }
 
 func isChineseLang(tag string) bool {
-	return len(tag) >= 2 && (tag[0]|0x20) == 'z' && (tag[1]|0x20) == 'h'
+	return len(tag) >= 2 && strings.EqualFold(tag[:2], "zh")
 }
 
 // text is the view's string for key in the chosen language.

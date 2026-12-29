@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,34 +17,34 @@ const commitFormat = "%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1
 // Reflog reads the commits the repository containing path's reflogs name,
 // newest first and without repeats, so commits no ref reaches still show.
 func (g Git) Reflog(path string) ([]Commit, error) {
-	out, err := g.output(historyTimeout, path, "--no-optional-locks", "log", "-g", "--all", "-z",
+	out, err := g.outputString(historyTimeout, path, "--no-optional-locks", "log", "-g", "--all", "-z",
 		"--pretty=format:"+commitFormat)
 	if err != nil {
 		return nil, err
 	}
-	return uniqueCommits(parseCommits(string(out))), nil
+	return uniqueCommits(parseCommits(out)), nil
 }
 
 // FileHistory reads the commits, newest first, that changed file in the
 // history of the checked out branch, following renames.
 func (g Git) FileHistory(path, file string) ([]Commit, error) {
-	out, err := g.output(historyTimeout, path, "--no-optional-locks", "log", "--follow", "--date-order", "-z",
+	out, err := g.outputString(historyTimeout, path, "--no-optional-locks", "log", "--follow", "--date-order", "-z",
 		"--pretty=format:"+commitFormat, "--", file)
 	if err != nil {
 		return nil, err
 	}
-	return parseCommits(string(out)), nil
+	return parseCommits(out), nil
 }
 
 // FolderHistory reads the commits, newest first, that changed any file under
 // dir in the history of the checked out branch.
 func (g Git) FolderHistory(path, dir string) ([]Commit, error) {
-	out, err := g.output(historyTimeout, path, "--no-optional-locks", "log", "--date-order", "-z",
+	out, err := g.outputString(historyTimeout, path, "--no-optional-locks", "log", "--date-order", "-z",
 		"--pretty=format:"+commitFormat, "--", dir)
 	if err != nil {
 		return nil, err
 	}
-	return parseCommits(string(out)), nil
+	return parseCommits(out), nil
 }
 
 // SearchType is what a commit search matches.
@@ -121,11 +122,11 @@ func (g Git) searchCommits(path string, scope SearchScope, typ SearchType, query
 	default:
 		return nil, nil
 	}
-	out, err := g.output(historyTimeout, path, args...)
+	out, err := g.outputString(historyTimeout, path, args...)
 	if err != nil {
 		return nil, err
 	}
-	return parseCommits(string(out)), nil
+	return parseCommits(out), nil
 }
 
 func uniqueCommits(commits []Commit) []Commit {
@@ -250,7 +251,7 @@ func parseBlame(out []byte) []BlameLine {
 				}
 				continue
 			case bytes.HasPrefix(line, blamePrefixAuthorTime):
-				if n, ok := parseInt64Bytes(line[len(blamePrefixAuthorTime):]); ok {
+				if n, err := strconv.ParseInt(string(line[len(blamePrefixAuthorTime):]), 10, 64); err == nil {
 					if curCache != nil && curCache.hasDate && curCache.rawTime == n {
 						current.Date = curCache.date
 					} else {
@@ -332,31 +333,6 @@ func parseBlame(out []byte) []BlameLine {
 
 func stringEqualBytes(s string, b []byte) bool {
 	return len(s) == len(b) && string(b) == s
-}
-
-func parseInt64Bytes(b []byte) (int64, bool) {
-	if len(b) == 0 {
-		return 0, false
-	}
-	neg := false
-	if b[0] == '-' {
-		neg = true
-		b = b[1:]
-		if len(b) == 0 {
-			return 0, false
-		}
-	}
-	var n int64
-	for _, c := range b {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int64(c-'0')
-	}
-	if neg {
-		return -n, true
-	}
-	return n, true
 }
 
 // blameHeaderHash extracts the first whitespace-separated field when line has

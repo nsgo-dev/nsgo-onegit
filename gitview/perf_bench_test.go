@@ -885,28 +885,27 @@ func BenchmarkViewDiffViewInvalidate_IgnoreWS(b *testing.B) {
 	}
 }
 
-func TestParseRFC3339FastMatchesStdlib(t *testing.T) {
+func TestParseCommitsRFC3339Timestamps(t *testing.T) {
 	cases := []string{
 		"2026-06-01T12:00:00Z",
 		"2026-06-01T12:00:00+08:00",
 		"2026-06-01T12:00:00-05:30",
 		"2024-02-29T23:59:59+00:00",
 		"2026-06-01T12:00:00.123456Z",
-		"2025-02-29T00:00:00Z",
-		"not-a-timestamp",
-		"",
 	}
-	for _, tc := range cases {
-		got, gotErr := parseRFC3339Fast(tc)
-		want, wantErr := time.Parse(time.RFC3339, tc)
-		if (gotErr != nil) != (wantErr != nil) {
-			t.Errorf("%q: err=%v wantErr=%v", tc, gotErr, wantErr)
-			continue
+	for i, tc := range cases {
+		h := benchHash(i)
+		raw := h + "\x1f" + h[:8] + "\x1f\x1f\x1fAlice\x1falice@example.com\x1f" + tc + "\x1fAlice\x1falice@example.com\x1f" + tc + "\x1f\x1fsubject\x1f\x00"
+		commits := parseCommits(raw)
+		if len(commits) != 1 {
+			t.Fatalf("%q: len=%d", tc, len(commits))
 		}
-		if gotErr == nil {
-			if !got.Equal(want) || got.Hour() != want.Hour() || got.Weekday() != want.Weekday() {
-				t.Errorf("%q: got=%v want=%v", tc, got, want)
-			}
+		want, err := time.Parse(time.RFC3339, tc)
+		if err != nil {
+			t.Fatalf("%q: %v", tc, err)
+		}
+		if !commits[0].AuthorDate.Equal(want) || commits[0].AuthorDate.Hour() != want.Hour() {
+			t.Errorf("%q: got=%v want=%v", tc, commits[0].AuthorDate, want)
 		}
 	}
 }
@@ -1504,6 +1503,78 @@ func TestAvatarHashParity(t *testing.T) {
 		want := hex.EncodeToString(sum[:])
 		if got != want {
 			t.Errorf("avatarHash(%q) = %q, want %q", e, got, want)
+		}
+	}
+}
+
+func TestAvatarInitialsParity(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   \t\n ", ""},
+		{"Alice Dev", "AD"},
+		{"  alice   dev  smith ", "AD"},
+		{"alice", "AL"},
+		{"A", "A"},
+		{"日本語", "日"},
+		{"张 三", "张三"},
+		{"élan vital", "ÉV"},
+		{"élan", "ÉL"},
+	}
+	for _, tc := range cases {
+		if got := avatarInitials(tc.in); got != tc.want {
+			t.Errorf("avatarInitials(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func BenchmarkGitCommits_2000(b *testing.B) {
+	h := &benchHost{
+		head:   benchHash(0),
+		logOut: []byte(makeBenchLogOutput(2000)),
+	}
+	g := Git{Host: h}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		commits, err := g.Commits("/repo")
+		if err != nil || len(commits) != 2000 {
+			b.Fatalf("commits=%d err=%v", len(commits), err)
+		}
+	}
+}
+
+func BenchmarkAvatarInitials(b *testing.B) {
+	names := []string{"Alice Dev", "Bob Builder", "charlie", "日本語", "  élan   vital  "}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, n := range names {
+			if avatarInitials(n) == "" {
+				b.Fatal("empty initials")
+			}
+		}
+	}
+}
+
+func BenchmarkAvatarCacheEmailHash(b *testing.B) {
+	ac := newAvatarCache(b.TempDir())
+	defer ac.close()
+	emails := []string{
+		"Alice.Dev@Example.COM",
+		"bob.builder@company.org",
+		"carol@github.com",
+		"david+tag@example.net",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, e := range emails {
+			if len(ac.emailHash(e)) != 64 {
+				b.Fatal("bad hash")
+			}
 		}
 	}
 }

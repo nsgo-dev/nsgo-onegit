@@ -2,7 +2,6 @@ package customcmd
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -116,7 +117,7 @@ func MarshalJSON(commands []Command) ([]byte, error) {
 		Version:  CurrentVersion,
 		Commands: normalized,
 	}
-	return json.MarshalIndent(doc, "", "  ")
+	return json.Marshal(doc, jsontext.WithIndent("  "))
 }
 
 // UnmarshalJSON decodes commands from either Onegit's versioned JSON object or
@@ -201,7 +202,7 @@ func ImportForkJSON(data []byte) (ImportResult, error) {
 		return ImportResult{}, nil
 	}
 
-	var rawCommands []json.RawMessage
+	var rawCommands []jsontext.Value
 	switch trimmed[0] {
 	case '[':
 		if err := json.Unmarshal(trimmed, &rawCommands); err != nil {
@@ -209,7 +210,7 @@ func ImportForkJSON(data []byte) (ImportResult, error) {
 		}
 	case '{':
 		var doc forkFile
-		if err := json.Unmarshal(trimmed, &doc); err != nil {
+		if err := json.Unmarshal(trimmed, &doc, json.MatchCaseInsensitiveNames(true)); err != nil {
 			return ImportResult{}, fmt.Errorf("parse fork custom commands: %w", err)
 		}
 		rawCommands = doc.Commands
@@ -222,7 +223,7 @@ func ImportForkJSON(data []byte) (ImportResult, error) {
 
 	for idx, raw := range rawCommands {
 		var fc forkCommand
-		if err := json.Unmarshal(raw, &fc); err != nil {
+		if err := json.Unmarshal(raw, &fc, json.MatchCaseInsensitiveNames(true)); err != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("command #%d: skipped invalid entry: %v", idx+1, err))
 			continue
 		}
@@ -237,40 +238,40 @@ func ImportForkJSON(data []byte) (ImportResult, error) {
 }
 
 type forkFile struct {
-	Version  int               `json:"version"`
-	Commands []json.RawMessage `json:"commands"`
+	Version  int              `json:"version"`
+	Commands []jsontext.Value `json:"commands"`
 }
 
 type forkCommand struct {
-	ID          string          `json:"id"`
-	UID         string          `json:"uid"`
-	Reference   string          `json:"reference"`
-	Name        string          `json:"name"`
-	Target      string          `json:"target"`
-	Shortcut    string          `json:"shortcut"`
-	Script      string          `json:"script"`
-	URL         string          `json:"url"`
-	WaitForExit *bool           `json:"waitForExit"`
-	ShowOutput  *bool           `json:"showOutput"`
-	Disabled    bool            `json:"disabled"`
-	Action      json.RawMessage `json:"action"`
-	UI          *forkUI         `json:"ui"`
-	Inputs      []forkControl   `json:"inputs"`
-	Parameters  []forkControl   `json:"parameters"`
+	ID          string         `json:"id"`
+	UID         string         `json:"uid"`
+	Reference   string         `json:"reference"`
+	Name        string         `json:"name"`
+	Target      string         `json:"target"`
+	Shortcut    string         `json:"shortcut"`
+	Script      string         `json:"script"`
+	URL         string         `json:"url"`
+	WaitForExit *bool          `json:"waitForExit"`
+	ShowOutput  *bool          `json:"showOutput"`
+	Disabled    bool           `json:"disabled"`
+	Action      jsontext.Value `json:"action"`
+	UI          *forkUI        `json:"ui"`
+	Inputs      []forkControl  `json:"inputs"`
+	Parameters  []forkControl  `json:"parameters"`
 }
 
 type forkAction struct {
-	Type        string          `json:"type"`
-	Script      string          `json:"script"`
-	Command     string          `json:"command"`
-	Path        string          `json:"path"`
-	Args        json.RawMessage `json:"args"`
-	Arguments   json.RawMessage `json:"arguments"`
-	URL         string          `json:"url"`
-	WaitForExit *bool           `json:"waitForExit"`
-	ShowOutput  *bool           `json:"showOutput"`
-	Output      string          `json:"output"`
-	Shell       string          `json:"shell"`
+	Type        string         `json:"type"`
+	Script      string         `json:"script"`
+	Command     string         `json:"command"`
+	Path        string         `json:"path"`
+	Args        jsontext.Value `json:"args"`
+	Arguments   jsontext.Value `json:"arguments"`
+	URL         string         `json:"url"`
+	WaitForExit *bool          `json:"waitForExit"`
+	ShowOutput  *bool          `json:"showOutput"`
+	Output      string         `json:"output"`
+	Shell       string         `json:"shell"`
 }
 
 type forkUI struct {
@@ -309,7 +310,7 @@ func convertForkCommand(fc forkCommand, idx int, usedIDs map[string]int) (Comman
 		trimmed := bytes.TrimSpace(fc.Action)
 		if trimmed[0] == '"' {
 			_ = json.Unmarshal(trimmed, &actionKind)
-		} else if err := json.Unmarshal(trimmed, &fa); err != nil {
+		} else if err := json.Unmarshal(trimmed, &fa, json.MatchCaseInsensitiveNames(true)); err != nil {
 			warns = append(warns, fmt.Sprintf("command %q: skipped invalid action: %v", name, err))
 			return Command{}, warns, false
 		}
@@ -538,7 +539,7 @@ func mapForkInputType(raw string) (InputType, string) {
 	}
 }
 
-func parseForkArgs(raw json.RawMessage) string {
+func parseForkArgs(raw jsontext.Value) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ""
@@ -634,7 +635,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func firstRawNonEmpty(values ...json.RawMessage) json.RawMessage {
+func firstRawNonEmpty(values ...jsontext.Value) jsontext.Value {
 	for _, v := range values {
 		t := bytes.TrimSpace(v)
 		if len(t) > 0 && !bytes.Equal(t, []byte("null")) {

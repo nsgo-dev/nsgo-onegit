@@ -40,11 +40,11 @@ func (g Git) Submodules(path string) ([]Submodule, error) {
 		return nil, nil
 	}
 	urls := g.submoduleURLs(top)
-	out, err := g.output(readTimeout, top, "--no-optional-locks", "submodule", "status")
+	out, err := g.outputString(readTimeout, top, "--no-optional-locks", "submodule", "status")
 	if err != nil {
 		return nil, err
 	}
-	return parseSubmoduleStatus(string(out), urls), nil
+	return parseSubmoduleStatus(out, urls), nil
 }
 
 // submoduleURLs maps each submodule path in top/.gitmodules to its URL.
@@ -140,7 +140,7 @@ func parseSubmoduleStatus(out string, urls map[string]string) []Submodule {
 		default:
 			continue
 		}
-		rest := trimSpaceStringFast(line[1:])
+		rest := strings.TrimSpace(line[1:])
 		commit, tail, ok := strings.Cut(rest, " ")
 		if !ok || commit == "" || tail == "" {
 			continue

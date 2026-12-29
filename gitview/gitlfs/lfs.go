@@ -6,13 +6,14 @@ package gitlfs
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-json-experiment/json"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
@@ -391,19 +392,7 @@ func (c Client) Prune(ctx context.Context, repoPath string) error {
 }
 
 func hasPrefixFoldASCII(s, lowerPrefix string) bool {
-	if len(s) < len(lowerPrefix) {
-		return false
-	}
-	for i := 0; i < len(lowerPrefix); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != lowerPrefix[i] {
-			return false
-		}
-	}
-	return true
+	return len(s) >= len(lowerPrefix) && strings.EqualFold(s[:len(lowerPrefix)], lowerPrefix)
 }
 
 // ParseTrackedPatterns extracts tracked patterns from `git lfs track` output.
@@ -564,7 +553,13 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 			}
 			var lockedAt time.Time
 			if item.LockedAt != "" {
-				if parsed, err := time.Parse(time.RFC3339Nano, item.LockedAt); err == nil {
+				var tsBuf [40]byte
+				if len(item.LockedAt) <= len(tsBuf) {
+					n := copy(tsBuf[:], item.LockedAt)
+					if err := lockedAt.UnmarshalText(tsBuf[:n]); err != nil {
+						lockedAt = time.Time{}
+					}
+				} else if parsed, err := time.Parse(time.RFC3339Nano, item.LockedAt); err == nil {
 					lockedAt = parsed
 				}
 			}
@@ -629,37 +624,25 @@ func parseHumanSize(s string) (int64, bool) {
 		return 0, false
 	}
 	var mult float64
-	switch len(unit) {
-	case 1:
-		if unit[0]|0x20 == 'b' {
-			mult = 1
-		}
-	case 2:
-		if unit[1]|0x20 == 'b' {
-			switch unit[0] | 0x20 {
-			case 'k':
-				mult = 1000
-			case 'm':
-				mult = 1000 * 1000
-			case 'g':
-				mult = 1000 * 1000 * 1000
-			case 't':
-				mult = 1000 * 1000 * 1000 * 1000
-			}
-		}
-	case 3:
-		if unit[1]|0x20 == 'i' && unit[2]|0x20 == 'b' {
-			switch unit[0] | 0x20 {
-			case 'k':
-				mult = 1024
-			case 'm':
-				mult = 1024 * 1024
-			case 'g':
-				mult = 1024 * 1024 * 1024
-			case 't':
-				mult = 1024 * 1024 * 1024 * 1024
-			}
-		}
+	switch {
+	case strings.EqualFold(unit, "B"):
+		mult = 1
+	case strings.EqualFold(unit, "KB"):
+		mult = 1000
+	case strings.EqualFold(unit, "MB"):
+		mult = 1000 * 1000
+	case strings.EqualFold(unit, "GB"):
+		mult = 1000 * 1000 * 1000
+	case strings.EqualFold(unit, "TB"):
+		mult = 1000 * 1000 * 1000 * 1000
+	case strings.EqualFold(unit, "KiB"):
+		mult = 1024
+	case strings.EqualFold(unit, "MiB"):
+		mult = 1024 * 1024
+	case strings.EqualFold(unit, "GiB"):
+		mult = 1024 * 1024 * 1024
+	case strings.EqualFold(unit, "TiB"):
+		mult = 1024 * 1024 * 1024 * 1024
 	}
 	if mult == 0 {
 		return 0, false

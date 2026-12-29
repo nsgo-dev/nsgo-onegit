@@ -137,3 +137,46 @@ func TestParseHumanSizeAndHasLFSFilterEdgeCases(t *testing.T) {
 		t.Fatal("expected true for attribute filter=lfs")
 	}
 }
+
+func BenchmarkParseStatusJSON_200(b *testing.B) {
+	var buf bytes.Buffer
+	buf.WriteString(`{"files":{`)
+	for i := 0; i < 200; i++ {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		fmt.Fprintf(&buf, `"assets/pkg%02d/blob_%04d.bin":{"status":"modified"}`, i%10, i)
+	}
+	buf.WriteString(`}}`)
+	data := buf.Bytes()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		st, err := ParseStatusJSON(data)
+		if err != nil || len(st) != 200 {
+			b.Fatalf("st=%d err=%v", len(st), err)
+		}
+	}
+}
+
+func BenchmarkParseLocksJSON_100(b *testing.B) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	for i := 0; i < 100; i++ {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		fmt.Fprintf(&buf, `{"id":"%d","path":"assets/level%02d/map_%03d.pak","owner":{"name":"dev%d"},"locked_at":"2026-06-01T12:00:00Z"}`,
+			i+1, i%10, i, i%7)
+	}
+	buf.WriteByte(']')
+	data := buf.Bytes()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		locks, err := ParseLocksJSON(data)
+		if err != nil || len(locks) != 100 {
+			b.Fatalf("locks=%d err=%v", len(locks), err)
+		}
+	}
+}

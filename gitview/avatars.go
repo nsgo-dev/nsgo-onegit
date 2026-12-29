@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	_ "golang.org/x/image/webp"
 
@@ -48,6 +49,8 @@ const (
 	avatarCacheMaxEntries = 256
 	// avatarCacheMaxBytes bounds the total image bytes kept in memory.
 	avatarCacheMaxBytes = 16 << 20
+	// avatarEmailHashMaxEntries bounds cached email-to-SHA256 entries.
+	avatarEmailHashMaxEntries = 512
 )
 
 // githubUnknownEmail asks GitHub for its default picture, which it answers
@@ -90,9 +93,10 @@ type avatarCache struct {
 	images     map[string]*list.Element
 	// retry records keys whose fetch failed transiently so Reload can try
 	// again without retrying on every view invalidation.
-	retry    map[string]bool
-	inFlight map[string]struct{}
-	slots    chan struct{}
+	retry       map[string]bool
+	inFlight    map[string]struct{}
+	emailHashes map[string]string
+	slots       chan struct{}
 
 	// githubDefault is GitHub's picture for an email without an account,
 	// read once it is first needed.
@@ -108,7 +112,8 @@ func newAvatarCache(dir string) *avatarCache {
 		maxEntries: avatarCacheMaxEntries, maxBytes: avatarCacheMaxBytes,
 		order: list.New(), images: map[string]*list.Element{},
 		retry: map[string]bool{}, inFlight: map[string]struct{}{},
-		slots: make(chan struct{}, avatarFetches),
+		emailHashes: map[string]string{},
+		slots:       make(chan struct{}, avatarFetches),
 	}
 }
 
@@ -299,6 +304,29 @@ func avatarHash(email string) string {
 	return string(hexBuf[:])
 }
 
+// emailHash returns the cached Gravatar SHA-256 hash for email, computing and
+// memoizing it once per unique email up to avatarEmailHashMaxEntries.
+func (ac *avatarCache) emailHash(email string) string {
+	ac.cacheMu.Lock()
+	if h, ok := ac.emailHashes[email]; ok {
+		ac.cacheMu.Unlock()
+		return h
+	}
+	ac.cacheMu.Unlock()
+
+	h := avatarHash(email)
+
+	ac.cacheMu.Lock()
+	if ac.emailHashes == nil {
+		ac.emailHashes = make(map[string]string, 32)
+	} else if len(ac.emailHashes) >= avatarEmailHashMaxEntries {
+		clear(ac.emailHashes)
+	}
+	ac.emailHashes[email] = h
+	ac.cacheMu.Unlock()
+	return h
+}
+
 // avatar returns the picture of email, or nil while it is read or when
 // there is none. The first request starts reading it in the background;
 // the result is applied on the engine, showing the view again.
@@ -306,7 +334,7 @@ func (v *View) avatar(email string) []byte {
 	if v.avatars == nil || strings.TrimSpace(email) == "" {
 		return nil
 	}
-	data, _ := v.avatarWithURIByKey(email, avatarHash(email))
+	data, _ := v.avatarWithURIByKey(email, v.avatars.emailHash(email))
 	return data
 }
 
@@ -539,21 +567,56 @@ func avatarSourceURI(email string, data []byte) string {
 // the first two words uppercased, or first two letters of a single cased word,
 // or first rune of a caseless script.
 func avatarInitials(name string) string {
-	words := strings.Fields(name)
-	if len(words) == 0 {
+	i := 0
+	for i < len(name) {
+		r, sz := utf8.DecodeRuneInString(name[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += sz
+	}
+	if i >= len(name) {
 		return ""
 	}
-	first := []rune(words[0])
-	var picked []rune
-	switch {
-	case len(words) > 1:
-		picked = []rune{first[0], []rune(words[1])[0]}
-	case unicode.IsUpper(first[0]) || unicode.IsLower(first[0]):
-		picked = first[:min(2, len(first))]
-	default:
-		picked = first[:1]
+	r1, sz1 := utf8.DecodeRuneInString(name[i:])
+	i += sz1
+
+	var r2 rune
+	hasSecondInFirstWord := false
+	if i < len(name) {
+		nr, nsz := utf8.DecodeRuneInString(name[i:])
+		if !unicode.IsSpace(nr) {
+			r2 = nr
+			hasSecondInFirstWord = true
+			i += nsz
+			for i < len(name) {
+				r, sz := utf8.DecodeRuneInString(name[i:])
+				if unicode.IsSpace(r) {
+					break
+				}
+				i += sz
+			}
+		}
 	}
-	return strings.ToUpper(string(picked))
+	// Skip whitespace between the first and second word.
+	for i < len(name) {
+		r, sz := utf8.DecodeRuneInString(name[i:])
+		if !unicode.IsSpace(r) {
+			// Found a second word: return upper(first[0]) + upper(second[0]).
+			var buf [2 * utf8.UTFMax]byte
+			n := utf8.EncodeRune(buf[:], unicode.ToUpper(r1))
+			n += utf8.EncodeRune(buf[n:], unicode.ToUpper(r))
+			return string(buf[:n])
+		}
+		i += sz
+	}
+	// Single word.
+	var buf [2 * utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], unicode.ToUpper(r1))
+	if hasSecondInFirstWord && (unicode.IsUpper(r1) || unicode.IsLower(r1)) {
+		n += utf8.EncodeRune(buf[n:], unicode.ToUpper(r2))
+	}
+	return string(buf[:n])
 }
 
 var alwaysHiddenA11y = func() bool { return true }
@@ -599,7 +662,7 @@ func (v *View) reactiveAvatar(cx *core.Scope, nameFn, emailFn func() string, siz
 		if strings.TrimSpace(email) == "" {
 			return core.ImageSource{}
 		}
-		data, uri := v.avatarWithURIByKey(email, avatarHash(email))
+		data, uri := v.avatarWithURIByKey(email, v.avatars.emailHash(email))
 		if data == nil || uri == "" {
 			return core.ImageSource{}
 		}
@@ -656,57 +719,63 @@ func (v *View) reactiveAvatar(cx *core.Scope, nameFn, emailFn func() string, siz
 }
 
 // reactiveAvatarStack renders the commit author's avatar and up to two
-// co-authors' avatars while only remounting when the co-author count changes.
+// co-authors' avatars in fixed reactive slots so scrolling between single-author
+// and co-authored commits never tears down or rebuilds native views.
 func (v *View) reactiveAvatarStack(cx *core.Scope, at func() Commit, size core.Points) core.Node {
+	colors := ui.ColorsOf(cx)
+	step := size * 0.35
 	coCount := core.NewMemo(cx, func() int { return min(len(at().CoAuthors), 2) })
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		n := coCount.Get()
-		var node core.Node
-		cx.Untrack(func() {
-			if n == 0 {
-				node = v.reactiveAvatar(cx, func() string { return at().Author }, func() string { return at().AuthorEmail }, size)
-				return
-			}
-			colors := ui.ColorsOf(cx)
-			step := size * 0.35
-			ringed := func(nameFn, emailFn func() string, left core.Points) core.Node {
-				return core.View{
-					Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(left), CornerRadius: size/2 + 1, BorderWidth: 1},
-					StyleFunc: func() core.Style {
-						return core.Style{BorderColor: colors.Background(), Background: colors.Background()}
-					},
-					Children: []core.Node{v.reactiveAvatar(cx, nameFn, emailFn, size)},
+	coSlot := func(idx int) core.Node {
+		left := step * core.Points(idx+1)
+		return core.View{
+			Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(left), CornerRadius: size/2 + 1, BorderWidth: 1},
+			StyleFunc: func() core.Style {
+				if coCount.Get() <= idx {
+					return core.Style{Display: core.DisplayNone}
 				}
+				return core.Style{BorderColor: colors.Background(), Background: colors.Background()}
+			},
+			Children: []core.Node{v.reactiveAvatar(cx,
+				func() string {
+					co := at().CoAuthors
+					if idx < len(co) {
+						return co[idx].Name
+					}
+					return ""
+				},
+				func() string {
+					co := at().CoAuthors
+					if idx < len(co) {
+						return co[idx].Email
+					}
+					return ""
+				},
+				size,
+			)},
+		}
+	}
+	authorSlot := core.View{
+		Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0)},
+		StyleFunc: func() core.Style {
+			if coCount.Get() == 0 {
+				return core.Style{}
 			}
-			layers := make([]core.Node, 0, n+1)
-			for i := n - 1; i >= 0; i-- {
-				idx := i
-				layers = append(layers, ringed(
-					func() string {
-						co := at().CoAuthors
-						if idx < len(co) {
-							return co[idx].Name
-						}
-						return ""
-					},
-					func() string {
-						co := at().CoAuthors
-						if idx < len(co) {
-							return co[idx].Email
-						}
-						return ""
-					},
-					step*core.Points(i+1),
-				))
+			return core.Style{CornerRadius: size/2 + 1, BorderWidth: 1, BorderColor: colors.Background(), Background: colors.Background()}
+		},
+		Children: []core.Node{v.reactiveAvatar(cx, func() string { return at().Author }, func() string { return at().AuthorEmail }, size)},
+	}
+	return core.View{
+		Style: core.Style{FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			n := coCount.Get()
+			if n == 0 {
+				return core.Style{Width: core.Pt(size), Height: core.Pt(size)}
 			}
-			layers = append(layers, ringed(func() string { return at().Author }, func() string { return at().AuthorEmail }, 0))
-			node = core.View{
-				Style:    core.Style{Width: core.Pt(size + step*core.Points(n) + 2), Height: core.Pt(size + 2), FlexShrink: core.NoShrink},
-				Children: layers,
-			}
-		})
-		return node
-	})
+			return core.Style{Width: core.Pt(size + step*core.Points(n) + 2), Height: core.Pt(size + 2)}
+		},
+		// Absolute children paint in order, so the backmost co-author comes first.
+		Children: []core.Node{coSlot(1), coSlot(0), authorSlot},
+	}
 }
 
 // avatarView is a commit author's avatar, size wide, or their initials
@@ -717,7 +786,7 @@ func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) 
 	}
 	var key string
 	if strings.TrimSpace(email) != "" {
-		key = avatarHash(email)
+		key = v.avatars.emailHash(email)
 	}
 	picture := core.NewMemoFunc(cx, func() core.ImageSource {
 		v.track()
