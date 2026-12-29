@@ -30,10 +30,12 @@ type customCmdEditorState struct {
 	shortcut    string
 	disabled    bool
 	inputs      []customCmdInputDraft
+	nextInputID int
 	problem     string
 }
 
 type customCmdInputDraft struct {
+	id      int // names the row while the editor is open, never saved
 	name    string
 	label   string
 	typ     customcmd.InputType
@@ -94,6 +96,7 @@ func (s *settings) openEditCustomCommand(cmd customcmd.Command) {
 	drafts := make([]customCmdInputDraft, len(cmd.Inputs))
 	for i, in := range cmd.Inputs {
 		drafts[i] = customCmdInputDraft{
+			id:      i,
 			name:    in.Name,
 			label:   in.Label,
 			typ:     in.Type,
@@ -114,6 +117,7 @@ func (s *settings) openEditCustomCommand(cmd customcmd.Command) {
 		shortcut:    cmd.Shortcut,
 		disabled:    cmd.Disabled,
 		inputs:      drafts,
+		nextInputID: len(drafts),
 	}
 	s.invalidate()
 }
@@ -835,7 +839,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 			}
 			var rows []core.Node
 			for i := range n {
-				idx := i
+				idx, id := i, d.inputs[i].id
 				row := core.View{
 					Style: core.Style{Gap: 6, Padding: core.All(8), CornerRadius: 8, BorderWidth: 1},
 					StyleFunc: func() core.Style {
@@ -855,7 +859,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 									},
 									Placeholder: s.text("变量名"),
 									Label:       s.text("变量名"),
-									TestID:      fmt.Sprintf("customcmd-input-name-%d", idx),
+									TestID:      fmt.Sprintf("customcmd-input-name-%d", id),
 									Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 									OnChange: func(v string) {
 										if idx < len(d.inputs) {
@@ -874,7 +878,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 									},
 									Placeholder: s.text("显示标签"),
 									Label:       s.text("显示标签"),
-									TestID:      fmt.Sprintf("customcmd-input-label-%d", idx),
+									TestID:      fmt.Sprintf("customcmd-input-label-%d", id),
 									Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 									OnChange: func(v string) {
 										if idx < len(d.inputs) {
@@ -899,7 +903,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 										}
 									},
 									Label:  s.text("输入类型"),
-									TestID: fmt.Sprintf("customcmd-input-type-%d", idx),
+									TestID: fmt.Sprintf("customcmd-input-type-%d", id),
 									Style:  core.Style{Width: core.Pt(110)},
 								},
 								ui.IconButton{
@@ -908,7 +912,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 									Size:     28,
 									IconSize: 14,
 									Tint:     colors.Danger,
-									TestID:   fmt.Sprintf("customcmd-input-remove-%d", idx),
+									TestID:   fmt.Sprintf("customcmd-input-remove-%d", id),
 									OnPress: func() {
 										if idx < len(d.inputs) {
 											d.inputs = append(d.inputs[:idx], d.inputs[idx+1:]...)
@@ -931,7 +935,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 									},
 									Placeholder: s.text("默认值（可选）"),
 									Label:       s.text("默认值（可选）"),
-									TestID:      fmt.Sprintf("customcmd-input-default-%d", idx),
+									TestID:      fmt.Sprintf("customcmd-input-default-%d", id),
 									Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 									OnChange: func(v string) {
 										if idx < len(d.inputs) {
@@ -953,7 +957,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 											},
 											Placeholder: s.text("选项（逗号分隔）"),
 											Label:       s.text("选项（逗号分隔）"),
-											TestID:      fmt.Sprintf("customcmd-input-options-%d", idx),
+											TestID:      fmt.Sprintf("customcmd-input-options-%d", id),
 											Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 											OnChange: func(v string) {
 												if idx < len(d.inputs) {
@@ -1053,7 +1057,8 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 										Size:    ui.SizeSmall,
 										TestID:  "customcmd-add-input",
 										OnPress: func() {
-											d.inputs = append(d.inputs, customCmdInputDraft{typ: customcmd.InputText})
+											d.inputs = append(d.inputs, customCmdInputDraft{id: d.nextInputID, typ: customcmd.InputText})
+											d.nextInputID++
 											s.invalidate()
 										},
 									},

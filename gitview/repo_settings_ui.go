@@ -21,7 +21,8 @@ type repoSettingsDialog struct {
 	name, email      string
 	effName          string
 	effEmail         string
-	rules            []hosting.IssueRule
+	rules            []issueRuleDraft
+	nextRuleID       int
 	rulesCustomized  bool
 	newPattern       string
 	newURL           string
@@ -29,6 +30,21 @@ type repoSettingsDialog struct {
 	mergeChoice      mergeChoice
 	rebaseAutostash  bool
 	rebaseUpdateRefs bool
+}
+
+// issueRuleDraft is an issue rule being edited; id names its row while the
+// dialog is open and is never saved.
+type issueRuleDraft struct {
+	id int
+	hosting.IssueRule
+}
+
+// addRules appends rules, each under an ID of its own.
+func (d *repoSettingsDialog) addRules(rules ...hosting.IssueRule) {
+	for _, rule := range rules {
+		d.rules = append(d.rules, issueRuleDraft{id: d.nextRuleID, IssueRule: rule})
+		d.nextRuleID++
+	}
 }
 
 // openRepoSettings opens the Repository Settings dialog and reads the local
@@ -41,17 +57,16 @@ func (v *View) openRepoSettings() {
 	gen := v.repoSettings.generation
 	root := v.pinnedRoot()
 	_, customized := v.state.IssueRules[root]
-	rules := append([]hosting.IssueRule(nil), v.effectiveIssueRules()...)
 	v.repoSettings = repoSettingsDialog{
 		open:             true,
 		loading:          true,
 		generation:       gen,
-		rules:            rules,
 		rulesCustomized:  customized,
 		mergeChoice:      mergeChoice(v.state.MergeChoice),
 		rebaseAutostash:  v.state.RebaseAutostash,
 		rebaseUpdateRefs: v.state.RebaseUpdateRefs,
 	}
+	v.repoSettings.addRules(v.effectiveIssueRules()...)
 	v.invalidate()
 	worktree, git := v.path, v.git
 	go func() {
@@ -83,7 +98,7 @@ func (v *View) repoSettingsDialogView(cx *core.Scope) core.Node {
 			v.invalidate()
 			return
 		}
-		d.rules = append(d.rules, rule)
+		d.addRules(rule)
 		d.rulesCustomized = true
 		d.newPattern, d.newURL, d.ruleErr = "", "", ""
 		v.edited()
@@ -94,7 +109,10 @@ func (v *View) repoSettingsDialogView(cx *core.Scope) core.Node {
 		mergeVal := int(d.mergeChoice)
 		autostash, updateRefs := d.rebaseAutostash, d.rebaseUpdateRefs
 		customized := d.rulesCustomized
-		rulesCopy := append([]hosting.IssueRule(nil), d.rules...)
+		var rulesCopy []hosting.IssueRule
+		for _, r := range d.rules {
+			rulesCopy = append(rulesCopy, r.IssueRule)
+		}
 		root := v.pinnedRoot()
 		d.open = false
 
@@ -163,7 +181,7 @@ func (v *View) repoSettingsDialogView(cx *core.Scope) core.Node {
 							d.rulesCustomized = true
 							v.invalidate()
 						}
-					}, "issue-rule-delete-"+strconv.Itoa(idx))
+					}, "issue-rule-delete-"+strconv.Itoa(r.id))
 					ruleRows = append(ruleRows, row(6, pat, tmpl, del))
 				}
 				if len(ruleRows) == 0 {
@@ -181,10 +199,9 @@ func (v *View) repoSettingsDialogView(cx *core.Scope) core.Node {
 						OnPress: func() {
 							d.rulesCustomized = false
 							d.ruleErr = ""
+							d.rules = nil
 							if repo, ok := v.defaultHostingRepo(); ok {
-								d.rules = hosting.DefaultIssueRules(repo)
-							} else {
-								d.rules = nil
+								d.addRules(hosting.DefaultIssueRules(repo)...)
 							}
 							v.invalidate()
 						}},
