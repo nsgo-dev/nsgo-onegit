@@ -536,21 +536,13 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 	type rawLock struct {
 		ID    string `json:"id"`
 		Path  string `json:"path"`
-		Owner *struct {
+		Owner struct {
 			Name string `json:"name"`
 		} `json:"owner"`
 		LockedAt string `json:"locked_at"`
 	}
-	convert := func(items []rawLock) []Lock {
-		if len(items) == 0 {
-			return nil
-		}
-		out := make([]Lock, 0, len(items))
+	appendConverted := func(out []Lock, items []rawLock) []Lock {
 		for _, item := range items {
-			var owner string
-			if item.Owner != nil {
-				owner = item.Owner.Name
-			}
 			var lockedAt time.Time
 			if item.LockedAt != "" {
 				var tsBuf [40]byte
@@ -566,7 +558,7 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 			out = append(out, Lock{
 				ID:       item.ID,
 				Path:     item.Path,
-				Owner:    owner,
+				Owner:    item.Owner.Name,
 				LockedAt: lockedAt,
 			})
 		}
@@ -575,10 +567,16 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 
 	if trimmed[0] == '[' {
 		var items []rawLock
+		if len(trimmed) > 2 {
+			items = make([]rawLock, 0, max(4, len(trimmed)/110))
+		}
 		if err := json.Unmarshal(trimmed, &items); err != nil {
 			return nil, fmt.Errorf("parse git lfs locks json: %w", err)
 		}
-		return convert(items), nil
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return appendConverted(make([]Lock, 0, len(items)), items), nil
 	}
 
 	var verified struct {
@@ -588,10 +586,14 @@ func ParseLocksJSON(data []byte) ([]Lock, error) {
 	if err := json.Unmarshal(trimmed, &verified); err != nil {
 		return nil, fmt.Errorf("parse git lfs locks json: %w", err)
 	}
-	all := make([]rawLock, 0, len(verified.Ours)+len(verified.Theirs))
-	all = append(all, verified.Ours...)
-	all = append(all, verified.Theirs...)
-	return convert(all), nil
+	total := len(verified.Ours) + len(verified.Theirs)
+	if total == 0 {
+		return nil, nil
+	}
+	out := make([]Lock, 0, total)
+	out = appendConverted(out, verified.Ours)
+	out = appendConverted(out, verified.Theirs)
+	return out, nil
 }
 
 func parseHumanSize(s string) (int64, bool) {

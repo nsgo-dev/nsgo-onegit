@@ -52,11 +52,17 @@ func ParseConflictBlocks(text string) []ConflictBlock {
 	var blocks []ConflictBlock
 	plainStart := 0
 	for pos := 0; pos < len(text); {
-		line, next := nextConflictLine(text, pos)
-		if !strings.HasPrefix(line, "<<<<<<<") {
-			pos = next
+		idx := strings.Index(text[pos:], "<<<<<<<")
+		if idx < 0 {
+			break
+		}
+		markerPos := pos + idx
+		if markerPos > 0 && text[markerPos-1] != '\n' {
+			// Marker is mid-line; advance past this line.
+			_, pos = nextConflictLine(text, markerPos)
 			continue
 		}
+		line, next := nextConflictLine(text, markerPos)
 		trimmed := trimConflictLineEnd(line)
 		oursLabel := strings.TrimSpace(trimmed[7:])
 		oursStart, oursEnd := next, next
@@ -97,8 +103,11 @@ func ParseConflictBlocks(text string) []ConflictBlock {
 			// Unterminated marker: keep remaining lines verbatim as plain text.
 			break
 		}
-		if pos > plainStart {
-			blocks = append(blocks, ConflictBlock{Text: text[plainStart:pos]})
+		if blocks == nil {
+			blocks = make([]ConflictBlock, 0, 8)
+		}
+		if markerPos > plainStart {
+			blocks = append(blocks, ConflictBlock{Text: text[plainStart:markerPos]})
 		}
 		blocks = append(blocks, ConflictBlock{
 			IsConflict:  true,

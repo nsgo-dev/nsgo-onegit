@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // changeTree arranges changed files by directory. A file's key is its path; a
@@ -25,6 +26,84 @@ type changeNode struct {
 	file     FileChange
 	// area is set on the row grouping an area's files.
 	area Area
+	// dirIdx is a build-time index into changeTreeScratch (0 = root).
+	dirIdx int32
+}
+
+type changeTreeScratch struct {
+	dirs     []*changeNode
+	head     []int32
+	tail     []int32
+	count    []int32
+	edgeKey  []string
+	edgeNext []int32
+}
+
+var changeTreeScratchPool = sync.Pool{
+	New: func() any { return &changeTreeScratch{} },
+}
+
+func getChangeTreeScratch() *changeTreeScratch {
+	sc := changeTreeScratchPool.Get().(*changeTreeScratch)
+	sc.dirs = append(sc.dirs[:0], nil)
+	sc.head = append(sc.head[:0], -1)
+	sc.tail = append(sc.tail[:0], -1)
+	sc.count = append(sc.count[:0], 0)
+	sc.edgeKey = sc.edgeKey[:0]
+	sc.edgeNext = sc.edgeNext[:0]
+	return sc
+}
+
+func putChangeTreeScratch(sc *changeTreeScratch) {
+	const maxItems = 1 << 15
+	if cap(sc.dirs) > maxItems {
+		sc.dirs = nil
+	} else {
+		clear(sc.dirs)
+		sc.dirs = sc.dirs[:0]
+	}
+	if cap(sc.head) > maxItems {
+		sc.head = nil
+	}
+	if cap(sc.tail) > maxItems {
+		sc.tail = nil
+	}
+	if cap(sc.count) > maxItems {
+		sc.count = nil
+	}
+	if cap(sc.edgeKey) > maxItems {
+		sc.edgeKey = nil
+	} else {
+		clear(sc.edgeKey)
+		sc.edgeKey = sc.edgeKey[:0]
+	}
+	if cap(sc.edgeNext) > maxItems {
+		sc.edgeNext = nil
+	}
+	changeTreeScratchPool.Put(sc)
+}
+
+func (sc *changeTreeScratch) addDir(n *changeNode) int32 {
+	id := int32(len(sc.dirs))
+	n.dirIdx = id
+	sc.dirs = append(sc.dirs, n)
+	sc.head = append(sc.head, -1)
+	sc.tail = append(sc.tail, -1)
+	sc.count = append(sc.count, 0)
+	return id
+}
+
+func (sc *changeTreeScratch) addChild(parentID int32, key string) {
+	edgeID := int32(len(sc.edgeKey))
+	sc.edgeKey = append(sc.edgeKey, key)
+	sc.edgeNext = append(sc.edgeNext, -1)
+	if sc.head[parentID] < 0 {
+		sc.head[parentID] = edgeID
+	} else {
+		sc.edgeNext[sc.tail[parentID]] = edgeID
+	}
+	sc.tail[parentID] = edgeID
+	sc.count[parentID]++
 }
 
 // areaKeys are the keys of the rows grouping each area's files, which end
@@ -67,11 +146,11 @@ func newChangeTree(files []FileChange) changeTree {
 	if len(files) == 0 {
 		return changeTree{nodes: map[string]*changeNode{}}
 	}
-	t := changeTree{nodes: make(map[string]*changeNode, len(files)*2)}
+	t := changeTree{nodes: make(map[string]*changeNode, len(files)+len(files)/2+4)}
 	fileSlab := make([]changeNode, len(files))
 	keySlab := buildFileKeySlab(files)
 	keyOff := 0
-	var dirSlab []changeNode
+	dirSlab := make([]changeNode, max(16, len(files)/3))
 	allocDir := func() *changeNode {
 		if len(dirSlab) == 0 {
 			dirSlab = make([]changeNode, 64)
@@ -80,18 +159,22 @@ func newChangeTree(files []FileChange) changeTree {
 		dirSlab = dirSlab[1:]
 		return n
 	}
+	sc := getChangeTreeScratch()
+	defer putChangeTreeScratch(sc)
+
 	for idx, f := range files {
 		parent := areaKeys[f.Area]
-		var parentNode *changeNode
+		var parentID int32
 		if parent != "" {
-			parentNode = t.nodes[parent]
+			parentNode := t.nodes[parent]
 			if parentNode == nil {
 				parentNode = allocDir()
-				parentNode.children = make([]string, 0, 8)
 				parentNode.area = f.Area
+				sc.addDir(parentNode)
 				t.nodes[parent] = parentNode
-				t.roots = append(t.roots, parent)
+				sc.addChild(0, parent)
 			}
+			parentID = parentNode.dirIdx
 		}
 		var key string
 		if parent == "" {
@@ -110,26 +193,46 @@ func newChangeTree(files []FileChange) changeTree {
 			if dn == nil {
 				dn = allocDir()
 				dn.name = key[len(parent):i]
-				dn.children = make([]string, 0, 4)
+				sc.addDir(dn)
 				t.nodes[dir] = dn
-				if parentNode == nil {
-					t.roots = append(t.roots, dir)
-				} else {
-					parentNode.children = append(parentNode.children, dir)
-				}
+				sc.addChild(parentID, dir)
 			}
 			parent = dir
-			parentNode = dn
+			parentID = dn.dirIdx
 		}
 		fn := &fileSlab[idx]
 		fn.name = key[len(parent):]
 		fn.file = f
 		t.nodes[key] = fn
-		if parentNode == nil {
-			t.roots = append(t.roots, key)
-		} else {
-			parentNode.children = append(parentNode.children, key)
+		sc.addChild(parentID, key)
+	}
+	// Pack every directory's children slice into one contiguous slab.
+	childSlab := make([]string, len(sc.edgeKey))
+	off := 0
+	if nRoot := int(sc.count[0]); nRoot > 0 {
+		roots := childSlab[off : off+nRoot : off+nRoot]
+		k := 0
+		for e := sc.head[0]; e >= 0; e = sc.edgeNext[e] {
+			roots[k] = sc.edgeKey[e]
+			k++
 		}
+		t.roots = roots
+		off += nRoot
+	}
+	for id := 1; id < len(sc.dirs); id++ {
+		cnt := int(sc.count[id])
+		if cnt == 0 {
+			sc.dirs[id].children = []string{}
+			continue
+		}
+		ch := childSlab[off : off+cnt : off+cnt]
+		k := 0
+		for e := sc.head[id]; e >= 0; e = sc.edgeNext[e] {
+			ch[k] = sc.edgeKey[e]
+			k++
+		}
+		sc.dirs[id].children = ch
+		off += cnt
 	}
 	if len(t.roots) > 0 && t.nodes[t.roots[0]].area != AreaAll {
 		// The staged files come last, above the commit's message.

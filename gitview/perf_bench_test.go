@@ -1578,3 +1578,43 @@ func BenchmarkAvatarCacheEmailHash(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkFileKindOf(b *testing.B) {
+	names := []string{
+		"README.md",
+		"Dockerfile",
+		"pkg/service/Handler_test.go",
+		"apps/onegit/MainView.tsx",
+		"Makefile",
+		".env.production",
+		"assets/Logo.PNG",
+		"internal/config/settings.yaml",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, name := range names {
+			if fileKindOf(name).icon == nil {
+				b.Fatal("nil icon")
+			}
+		}
+	}
+}
+
+func BenchmarkSpaceTabs(b *testing.B) {
+	lines := []string{
+		"\t\tif value := compute(x); value != nil {",
+		"\t\t\treturn fmt.Errorf(\"invalid\\tstate: %v\", value)",
+		"func plainNoTabs(a, b int) int { return a + b }",
+		"\t//\taligned\tcomment\twith\ttabs",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, l := range lines {
+			if spaceTabs(l) == "" {
+				b.Fatal("empty")
+			}
+		}
+	}
+}

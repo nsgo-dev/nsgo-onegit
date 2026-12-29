@@ -272,10 +272,10 @@ type View struct {
 	// while the view is built; cx is where it is.
 	// dialogsHost counts mounted Dialogs() nodes, mirrored to dialogsMounted
 	// so Node omits its inline copy while the host mounts Dialogs externally.
-	rev, selectionRev, edits *core.Signal[int]
-	dialogsMounted           *core.Signal[int]
-	dialogsHost              int
-	cx                       *core.Scope
+	rev, selectionRev, treeRev, edits *core.Signal[int]
+	dialogsMounted                    *core.Signal[int]
+	dialogsHost                       int
+	cx                                *core.Scope
 	// path is the worktree shown.
 	path    string
 	section section
@@ -1002,17 +1002,21 @@ func computeHeadAncestors(commits []Commit, head string) map[string]bool {
 		return ancestors
 	}
 	expanded := make([]bool, len(commits))
+	expandedCount := 0
 	for i := range commits {
 		if ancestors[commits[i].Hash] {
 			expanded[i] = true
+			expandedCount++
 			for _, p := range commits[i].Parents {
 				ancestors[p] = true
 			}
 		}
 	}
-	for i := range commits {
-		if !expanded[i] && ancestors[commits[i].Hash] {
-			return computeHeadAncestorsWithIndex(commits, buildCommitIndex(commits), head)
+	if expandedCount < len(commits) {
+		for i := range commits {
+			if !expanded[i] && ancestors[commits[i].Hash] {
+				return computeHeadAncestorsWithIndex(commits, buildCommitIndex(commits), head)
+			}
 		}
 	}
 	return ancestors
@@ -1215,11 +1219,11 @@ func (v *View) Bind(cx *core.Scope) {
 		return
 	}
 	v.cx = cx
-	v.rev, v.selectionRev, v.edits = core.NewSignal(cx, 0), core.NewSignal(cx, 0), core.NewSignal(cx, 0)
+	v.rev, v.selectionRev, v.treeRev, v.edits = core.NewSignal(cx, 0), core.NewSignal(cx, 0), core.NewSignal(cx, 0), core.NewSignal(cx, 0)
 	v.dialogsMounted = core.NewSignal(cx, v.dialogsHost)
 	cx.Cleanup(func() {
 		if v.cx == cx {
-			v.rev, v.selectionRev, v.edits, v.dialogsMounted, v.cx = nil, nil, nil, nil, nil
+			v.rev, v.selectionRev, v.treeRev, v.edits, v.dialogsMounted, v.cx = nil, nil, nil, nil, nil, nil
 		}
 	})
 }
@@ -1432,7 +1436,9 @@ func (v *View) refsKey() string {
 	v.track()
 	var b strings.Builder
 	var numBuf [24]byte
-	b.Grow(128 + len(v.repo.refTrees.leavesKey))
+	est := 128 + len(v.opts.Language) + len(v.path) + len(v.refFilter) + len(v.repo.refTrees.leavesKey) +
+		len(v.repo.stashes)*80 + len(v.repo.checkouts)*96 + len(v.repo.submodules)*96 + len(v.repo.github)*16
+	b.Grow(est)
 	b.WriteString(v.opts.Language)
 	b.WriteByte(0)
 	b.WriteString(v.path)
@@ -1810,7 +1816,8 @@ func (v *View) sidebarItem(cx *core.Scope, label string, icon func() *core.SVG, 
 	if trailing != nil {
 		children = append(children, trailing)
 	}
-	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: func() bool { v.track(); return selected() }, NoFocus: true,
+	isSelected := core.NewMemo(cx, func() bool { v.track(); return selected() })
+	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: isSelected.Get, NoFocus: true,
 		Style: style, StyleFunc: styleFunc, OnPress: press, Children: children}
 	if menu != nil {
 		r.OnContextMenu = v.menuOn(cx, menu)
@@ -1827,16 +1834,19 @@ func (v *View) treeItem(cx *core.Scope, label, tip string, depth int, selected, 
 	colors := ui.ColorsOf(cx)
 	style, styleFunc := rowStyle(cx, treeIndent(depth), 2)
 	text := line(label, 13, ui.Regular, colors.Text)
-	text.StyleFunc = func() core.Style {
-		v.track()
-		s := core.Style{Color: colors.Text()}
-		if bold != nil && bold() {
-			s.FontWeight = ui.Bold
+	if bold != nil {
+		isBold := core.NewMemo(cx, func() bool { v.track(); return bold() })
+		text.StyleFunc = func() core.Style {
+			s := core.Style{Color: colors.Text()}
+			if isBold.Get() {
+				s.FontWeight = ui.Bold
+			}
+			return s
 		}
-		return s
 	}
+	isSelected := core.NewMemo(cx, func() bool { v.track(); return selected() })
 	slot := core.View{Style: core.Style{Width: core.Pt(arrowSlot), FlexShrink: core.NoShrink}}
-	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: func() bool { v.track(); return selected() }, NoFocus: true,
+	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: isSelected.Get, NoFocus: true,
 		Style: style, StyleFunc: styleFunc, Children: []core.Node{slot, text},
 		OnPress: func(e core.PressEvent) {
 			if e.Clicks >= 2 && activate != nil {
@@ -1896,7 +1906,7 @@ func (v *View) shownFunc(key string, open, filtering bool) func() bool {
 // group open, and menu fills the heading's context menu unless it is nil.
 func (v *View) refGroup(cx *core.Scope, key, label string, icon func() *core.SVG, open, filtering bool, menu func() []core.MenuItem, rows []core.Node) core.Node {
 	colors := ui.ColorsOf(cx)
-	shown := v.shownFunc(key, open, filtering)
+	shown := core.NewMemo(cx, v.shownFunc(key, open, filtering)).Get
 	title := line(label, headingSize, ui.Bold, colors.Muted)
 	title.Style.FlexGrow = 1
 	heading := core.View{Role: core.RoleButton, Label: label, Expanded: shown, NoFocus: true, TestID: "group-" + key,
@@ -1970,7 +1980,7 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 		}
 		// A folder's key ends in a slash, so it never meets a ref's.
 		key := id + "/"
-		open := v.shownFunc(key, true, filtering)
+		open := core.NewMemo(cx, v.shownFunc(key, true, filtering)).Get
 		children := []core.Node{disclosureArrow(cx, open)}
 		// A remote's folder carries the mark of its host, nearer its label
 		// than the arrow is, and its menu. Other ref folders get a folder menu.

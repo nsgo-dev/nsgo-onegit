@@ -85,6 +85,28 @@ func BenchmarkParseGitHubPRList_100(b *testing.B) {
 	}
 }
 
+func BenchmarkParseGitLabMRList_100(b *testing.B) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	for i := 0; i < 100; i++ {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		fmt.Fprintf(&buf, `{"iid":%d,"title":"feat(pkg%d): improve performance","author":{"username":"dev%d","name":"Dev %d"},"state":"opened","source_branch":"feat/branch-%d","target_branch":"main","web_url":"https://gitlab.com/org/repo/-/merge_requests/%d","updated_at":"2026-06-01T12:00:00Z","draft":false,"work_in_progress":false,"approved":true,"detailed_merge_status":"mergeable","head_pipeline":{"status":"success"}}`,
+			i+1, i%10, i%7, i%7, i, i+1)
+	}
+	buf.WriteByte(']')
+	data := buf.Bytes()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		mrs, err := parseGitLabMRList(data)
+		if err != nil || len(mrs) != 100 {
+			b.Fatalf("mrs=%d err=%v", len(mrs), err)
+		}
+	}
+}
+
 func TestFindLinksFastPathMatchesRegexp(t *testing.T) {
 	rules := []IssueRule{
 		{Pattern: `\B#(\d+)\b`, URLTemplate: "https://gitlab.com/org/proj/-/issues/$1"},

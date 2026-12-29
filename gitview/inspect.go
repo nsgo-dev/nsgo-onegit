@@ -6,8 +6,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var blameOffsetsPool = sync.Pool{
+	New: func() any { s := make([]int, 0, 512); return &s },
+}
 
 // commitFormat is the pretty format parseCommits reads: hash, short hash,
 // parents, decorations, author, author email, author date, committer,
@@ -161,15 +166,17 @@ var (
 // the commit that last changed it. An empty rev blames the worktree's
 // version; otherwise rev names the commit to blame.
 func (g Git) Blame(path, rev, file string) ([]BlameLine, error) {
-	args := []string{"--no-optional-locks", "blame", "--line-porcelain"}
+	var argBuf [6]string
+	args := append(argBuf[:0], "--no-optional-locks", "blame", "--line-porcelain")
 	if rev != "" {
 		args = append(args, rev)
 	}
 	args = append(args, "--", file)
-	out, err := g.output(readTimeout, path, args...)
+	out, release, err := g.outputBuf(readTimeout, path, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return parseBlame(out), nil
 }
 
@@ -194,10 +201,21 @@ func parseBlame(out []byte) []BlameLine {
 	// allocation per line while dropping the much larger porcelain metadata.
 	var textBuf strings.Builder
 	textBuf.Grow(est * 48)
-	textOffsets := make([]int, 1, est+1)
-	commits := make(map[string]*cachedCommit, min(est, 64))
+	offsetsPtr := blameOffsetsPool.Get().(*[]int)
+	textOffsets := (*offsetsPtr)[:0]
+	textOffsets = append(textOffsets, 0)
+	defer func() {
+		if cap(textOffsets) <= 1<<17 {
+			*offsetsPtr = textOffsets[:0]
+			blameOffsetsPool.Put(offsetsPtr)
+		}
+	}()
+	commits := make(map[string]int, min(est, 64))
+	commitSlab := make([]cachedCommit, 0, min(est, 64))
+	seenAuthors := make(map[string]string, 16)
+	seenEmails := make(map[string]string, 16)
 	var current BlameLine
-	var curCache *cachedCommit
+	curIdx := -1
 	rem := out
 	for len(rem) > 0 {
 		var line []byte
@@ -217,8 +235,11 @@ func parseBlame(out []byte) []BlameLine {
 			textBuf.Write(line[1:])
 			textOffsets = append(textOffsets, textBuf.Len())
 			lines = append(lines, current)
-			if curCache != nil && curCache.hasAuthor && curCache.hasEmail && curCache.hasDate {
-				curCache.complete = true
+			if curIdx >= 0 {
+				c := &commitSlab[curIdx]
+				if c.hasAuthor && c.hasEmail && c.hasDate {
+					c.complete = true
+				}
 			}
 			continue
 		}
@@ -226,41 +247,49 @@ func parseBlame(out []byte) []BlameLine {
 			switch {
 			case bytes.HasPrefix(line, blamePrefixAuthor):
 				val := line[len(blamePrefixAuthor):]
-				if curCache != nil && curCache.hasAuthor && stringEqualBytes(curCache.author, val) {
-					current.Author = curCache.author
+				if curIdx >= 0 && commitSlab[curIdx].hasAuthor && stringEqualBytes(commitSlab[curIdx].author, val) {
+					current.Author = commitSlab[curIdx].author
 				} else {
-					s := string(val)
+					s, ok := seenAuthors[string(val)]
+					if !ok {
+						s = string(val)
+						seenAuthors[s] = s
+					}
 					current.Author = s
-					if curCache != nil && !curCache.hasAuthor {
-						curCache.author = s
-						curCache.hasAuthor = true
+					if curIdx >= 0 && !commitSlab[curIdx].hasAuthor {
+						commitSlab[curIdx].author = s
+						commitSlab[curIdx].hasAuthor = true
 					}
 				}
 				continue
 			case bytes.HasPrefix(line, blamePrefixAuthorMail):
 				val := bytes.Trim(line[len(blamePrefixAuthorMail):], "<>")
-				if curCache != nil && curCache.hasEmail && stringEqualBytes(curCache.email, val) {
-					current.AuthorEmail = curCache.email
+				if curIdx >= 0 && commitSlab[curIdx].hasEmail && stringEqualBytes(commitSlab[curIdx].email, val) {
+					current.AuthorEmail = commitSlab[curIdx].email
 				} else {
-					s := string(val)
+					s, ok := seenEmails[string(val)]
+					if !ok {
+						s = string(val)
+						seenEmails[s] = s
+					}
 					current.AuthorEmail = s
-					if curCache != nil && !curCache.hasEmail {
-						curCache.email = s
-						curCache.hasEmail = true
+					if curIdx >= 0 && !commitSlab[curIdx].hasEmail {
+						commitSlab[curIdx].email = s
+						commitSlab[curIdx].hasEmail = true
 					}
 				}
 				continue
 			case bytes.HasPrefix(line, blamePrefixAuthorTime):
 				if n, err := strconv.ParseInt(string(line[len(blamePrefixAuthorTime):]), 10, 64); err == nil {
-					if curCache != nil && curCache.hasDate && curCache.rawTime == n {
-						current.Date = curCache.date
+					if curIdx >= 0 && commitSlab[curIdx].hasDate && commitSlab[curIdx].rawTime == n {
+						current.Date = commitSlab[curIdx].date
 					} else {
 						t := time.Unix(n, 0)
 						current.Date = t
-						if curCache != nil && !curCache.hasDate {
-							curCache.hasDate = true
-							curCache.rawTime = n
-							curCache.date = t
+						if curIdx >= 0 && !commitSlab[curIdx].hasDate {
+							commitSlab[curIdx].hasDate = true
+							commitSlab[curIdx].rawTime = n
+							commitSlab[curIdx].date = t
 						}
 					}
 				}
@@ -272,19 +301,31 @@ func parseBlame(out []byte) []BlameLine {
 		if !((c0 >= '0' && c0 <= '9') || (c0 >= 'a' && c0 <= 'f') || c0 == ' ') {
 			continue
 		}
-		var c *cachedCommit
-		if curCache != nil && len(line) >= len(curCache.hash)+6 && line[len(curCache.hash)] == ' ' && stringEqualBytes(curCache.hash, line[:len(curCache.hash)]) {
-			c = curCache
-		} else if hashBytes, ok := blameHeaderHash(line); ok {
-			c = commits[string(hashBytes)]
-			if c == nil {
+		foundIdx := -1
+		if curIdx >= 0 && len(line) >= len(commitSlab[curIdx].hash)+6 && line[len(commitSlab[curIdx].hash)] == ' ' && stringEqualBytes(commitSlab[curIdx].hash, line[:len(commitSlab[curIdx].hash)]) {
+			foundIdx = curIdx
+		} else if len(line) >= 46 && line[40] == ' ' {
+			if idx, ok := commits[string(line[:40])]; ok {
+				foundIdx = idx
+			} else if hashBytes, ok := blameHeaderHash(line); ok {
 				h := string(hashBytes)
-				c = &cachedCommit{hash: h, short: shortHash(h)}
-				commits[h] = c
+				foundIdx = len(commitSlab)
+				commitSlab = append(commitSlab, cachedCommit{hash: h, short: shortHash(h)})
+				commits[h] = foundIdx
+			}
+		} else if hashBytes, ok := blameHeaderHash(line); ok {
+			if idx, exists := commits[string(hashBytes)]; exists {
+				foundIdx = idx
+			} else {
+				h := string(hashBytes)
+				foundIdx = len(commitSlab)
+				commitSlab = append(commitSlab, cachedCommit{hash: h, short: shortHash(h)})
+				commits[h] = foundIdx
 			}
 		}
-		if c != nil {
-			curCache = c
+		if foundIdx >= 0 {
+			curIdx = foundIdx
+			c := &commitSlab[curIdx]
 			if c.complete {
 				// Fast path: metadata for this commit is already cached, so
 				// skip directly to the '\t' source line terminating this block.

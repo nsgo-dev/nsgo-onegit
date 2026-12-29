@@ -247,7 +247,8 @@ func (a *logAggregator) addRecord(rec []byte) error {
 
 	a.stats.ByWeekday[ts.Weekday()]++
 	a.stats.ByHour[ts.Hour()]++
-	mk := uint32(ts.Year())*12 + uint32(ts.Month()-1)
+	year, month, _ := ts.Date()
+	mk := uint32(year)*12 + uint32(month-1)
 	if a.hasLastMonth && mk == a.lastMonthKey {
 		a.lastMonthCount++
 	} else {
@@ -272,46 +273,49 @@ func (a *logAggregator) addRecord(rec []byte) error {
 		acc.commits++
 		return nil
 	}
-	a.keyBuf = a.keyBuf[:0]
-	ascii := true
-	for _, c := range keySrc {
-		if c >= 0x80 {
-			ascii = false
-			break
-		}
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		a.keyBuf = append(a.keyBuf, c)
-	}
-	var acc *authorAccum
-	var ok bool
-	if ascii {
-		acc, ok = a.authors[string(a.keyBuf)]
-		if !ok {
-			name := string(nameBytes)
-			email := string(emailBytes)
-			acc = &authorAccum{
-				name:       name,
-				email:      email,
-				lowerName:  strings.ToLower(name),
-				lowerEmail: strings.ToLower(email),
+	// Fast path: most Git author emails are already lowercase, so check the
+	// map directly before copying and lowercasing into keyBuf.
+	acc, ok := a.authors[string(keySrc)]
+	if !ok {
+		a.keyBuf = a.keyBuf[:0]
+		ascii := true
+		for _, c := range keySrc {
+			if c >= 0x80 {
+				ascii = false
+				break
 			}
-			a.authors[string(a.keyBuf)] = acc
-		}
-	} else {
-		key := strings.ToLower(string(keySrc))
-		acc, ok = a.authors[key]
-		if !ok {
-			name := string(nameBytes)
-			email := string(emailBytes)
-			acc = &authorAccum{
-				name:       name,
-				email:      email,
-				lowerName:  strings.ToLower(name),
-				lowerEmail: strings.ToLower(email),
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
 			}
-			a.authors[key] = acc
+			a.keyBuf = append(a.keyBuf, c)
+		}
+		if ascii {
+			acc, ok = a.authors[string(a.keyBuf)]
+			if !ok {
+				name := string(nameBytes)
+				email := string(emailBytes)
+				acc = &authorAccum{
+					name:       name,
+					email:      email,
+					lowerName:  strings.ToLower(name),
+					lowerEmail: strings.ToLower(email),
+				}
+				a.authors[string(a.keyBuf)] = acc
+			}
+		} else {
+			key := strings.ToLower(string(keySrc))
+			acc, ok = a.authors[key]
+			if !ok {
+				name := string(nameBytes)
+				email := string(emailBytes)
+				acc = &authorAccum{
+					name:       name,
+					email:      email,
+					lowerName:  strings.ToLower(name),
+					lowerEmail: strings.ToLower(email),
+				}
+				a.authors[key] = acc
+			}
 		}
 	}
 	if ok && acc.name == "" && len(nameBytes) > 0 {
@@ -379,13 +383,38 @@ func (a *logAggregator) finish() RepoStats {
 		return 0
 	})
 	a.stats.ByMonth = make([]MonthStat, len(entries))
-	for i, e := range entries {
+	var monthSlab strings.Builder
+	monthSlab.Grow(len(entries) * 7)
+	var mBuf [7]byte
+	for _, e := range entries {
 		year := int(e.key / 12)
 		month := int(e.key%12) + 1
+		if year >= 0 && year <= 9999 {
+			mBuf[0] = byte('0' + year/1000)
+			mBuf[1] = byte('0' + (year/100)%10)
+			mBuf[2] = byte('0' + (year/10)%10)
+			mBuf[3] = byte('0' + year%10)
+			mBuf[4] = '-'
+			mBuf[5] = byte('0' + month/10)
+			mBuf[6] = byte('0' + month%10)
+			monthSlab.Write(mBuf[:])
+		} else {
+			fmt.Fprintf(&monthSlab, "%04d-%02d", year, month)
+		}
+	}
+	monthsStr := monthSlab.String()
+	off := 0
+	for i, e := range entries {
+		year := int(e.key / 12)
+		n := 7
+		if year < 0 || year > 9999 {
+			n = len(fmt.Sprintf("%04d-%02d", year, int(e.key%12)+1))
+		}
 		a.stats.ByMonth[i] = MonthStat{
-			Month:   fmt.Sprintf("%04d-%02d", year, month),
+			Month:   monthsStr[off : off+n],
 			Commits: e.count,
 		}
+		off += n
 	}
 	return a.stats
 }
