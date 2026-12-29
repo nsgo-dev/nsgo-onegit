@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -107,21 +108,46 @@ func (v *View) commitList(cx *core.Scope, commits []Commit, choose func(hash str
 			}
 		},
 		Row: func(cx *core.Scope, row core.ListRow) core.Node {
-			return core.Dynamic(func(cx *core.Scope) core.Node {
+			at := func() Commit {
 				i := row.Index()
 				if i < 0 || i >= len(commits) {
-					return nil
+					return Commit{}
 				}
-				c := commits[i]
-				hash := line(c.Short, 12, ui.Regular, colors.Muted)
-				hash.Style.Width, hash.Style.FlexShrink, hash.Style.FontFamily = core.Pt(72), core.NoShrink, ui.Mono
-				text := column(1, line(c.Subject, 13, ui.Regular, colors.Text),
-					line(c.Author+" · "+c.AuthorDate.Local().Format("2006-01-02 15:04"), 11.5, ui.Regular, colors.Muted))
-				text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
-				r := row8(hash, text)
-				r.Style.Height = core.Pt(42)
-				return r
-			})
+				return commits[i]
+			}
+			hash := core.Text{
+				ContentFunc: func() string { return at().Short },
+				MaxLines:    1,
+				StyleFunc:   textStyle(colors.Muted),
+				Style: core.Style{
+					FontSize: 12, FontWeight: ui.Regular,
+					Width: core.Pt(72), FlexShrink: core.NoShrink, MinWidth: core.Pt(0),
+					FontFamily: ui.Mono,
+				},
+			}
+			subject := core.Text{
+				ContentFunc: func() string { return at().Subject },
+				MaxLines:    1,
+				StyleFunc:   textStyle(colors.Text),
+				Style:       core.Style{FontSize: 13, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			}
+			meta := core.Text{
+				ContentFunc: func() string {
+					c := at()
+					if c.Hash == "" {
+						return ""
+					}
+					return c.Author + " · " + formatCommitDate(c.AuthorDate)
+				},
+				MaxLines:  1,
+				StyleFunc: textStyle(colors.Muted),
+				Style:     core.Style{FontSize: 11.5, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			}
+			text := column(1, subject, meta)
+			text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
+			r := row8(hash, text)
+			r.Style.Height = core.Pt(42)
+			return r
 		},
 		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(160)}}
 }
@@ -195,12 +221,12 @@ func (v *View) blameDialogView(cx *core.Scope) core.Node {
 					Key:      func(i int) any { return i },
 					RowLabel: func(i int) string { return lines[i].Text },
 					Row: func(cx *core.Scope, r core.ListRow) core.Node {
-						return core.Dynamic(func(cx *core.Scope) core.Node {
+						return v.reactiveBlameRow(cx, func() BlameLine {
 							i := r.Index()
 							if i < 0 || i >= len(lines) {
-								return nil
+								return BlameLine{}
 							}
-							return v.blameRow(cx, lines[i])
+							return lines[i]
 						})
 					},
 					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(160)}}
@@ -212,25 +238,34 @@ func (v *View) blameDialogView(cx *core.Scope) core.Node {
 		}})
 }
 
-func (v *View) blameRow(cx *core.Scope, l BlameLine) core.Node {
-	colors := ui.ColorsOf(cx)
-	date := ""
-	if !l.Date.IsZero() {
-		date = l.Date.Local().Format("2006-01-02")
+func formatBlameDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
 	}
-	cell := func(text string, width core.Points, color func() core.Color, mono bool) core.Text {
-		t := line(text, 11.5, ui.Regular, color)
+	var buf [16]byte
+	return string(t.Local().AppendFormat(buf[:0], "2006-01-02"))
+}
+
+func (v *View) reactiveBlameRow(cx *core.Scope, at func() BlameLine) core.Node {
+	colors := ui.ColorsOf(cx)
+	cell := func(fn func() string, width core.Points, color func() core.Color, mono bool) core.Text {
+		s := core.Style{FontSize: 11.5, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}
 		if width > 0 {
-			t.Style.Width, t.Style.FlexShrink = core.Pt(width), core.NoShrink
+			s.Width, s.FlexShrink = core.Pt(width), core.NoShrink
 		} else {
-			t.Style.FlexGrow = 1
+			s.FlexGrow = 1
 		}
 		if mono {
-			t.Style.FontFamily = ui.Mono
+			s.FontFamily = ui.Mono
 		}
-		return t
+		return core.Text{ContentFunc: fn, MaxLines: 1, Style: s, StyleFunc: textStyle(color)}
 	}
-	r := row8(cell(l.Short, 72, colors.Muted, true), cell(l.Author, 120, colors.Text, false), cell(date, 96, colors.Muted, false), cell(spaceTabs(l.Text), 0, colors.Text, true))
+	r := row8(
+		cell(func() string { return at().Short }, 72, colors.Muted, true),
+		cell(func() string { return at().Author }, 120, colors.Text, false),
+		cell(func() string { return formatBlameDate(at().Date) }, 96, colors.Muted, false),
+		cell(func() string { return spaceTabs(at().Text) }, 0, colors.Text, true),
+	)
 	r.Style.Height = core.Pt(20)
 	return r
 }

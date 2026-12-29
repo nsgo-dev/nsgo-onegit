@@ -3,12 +3,13 @@ package hosting
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-json-experiment/json"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
 )
@@ -400,16 +401,12 @@ func (p ghPRPayload) toPullRequest() PullRequest {
 }
 
 func parseGHState(state string, draft bool) PRState {
-	switch strings.ToUpper(strings.TrimSpace(state)) {
-	case "MERGED":
+	s := strings.TrimSpace(state)
+	switch {
+	case s == "MERGED" || strings.EqualFold(s, "MERGED"):
 		return PRStateMerged
-	case "CLOSED":
+	case s == "CLOSED" || strings.EqualFold(s, "CLOSED"):
 		return PRStateClosed
-	case "OPEN":
-		if draft {
-			return PRStateDraft
-		}
-		return PRStateOpen
 	default:
 		if draft {
 			return PRStateDraft
@@ -419,12 +416,15 @@ func parseGHState(state string, draft bool) PRState {
 }
 
 func parseGHReviewDecision(decision string) ReviewDecision {
-	switch strings.ToUpper(strings.TrimSpace(decision)) {
-	case "APPROVED":
+	s := strings.TrimSpace(decision)
+	switch {
+	case s == "":
+		return ReviewNone
+	case s == "APPROVED" || strings.EqualFold(s, "APPROVED"):
 		return ReviewApproved
-	case "CHANGES_REQUESTED":
+	case s == "CHANGES_REQUESTED" || strings.EqualFold(s, "CHANGES_REQUESTED"):
 		return ReviewChangesRequested
-	case "REVIEW_REQUIRED":
+	case s == "REVIEW_REQUIRED" || strings.EqualFold(s, "REVIEW_REQUIRED"):
 		return ReviewRequired
 	default:
 		return ReviewNone
@@ -437,36 +437,61 @@ func summarizeGHChecks(entries []ghStatusCheckEntry) ChecksStatus {
 	}
 	var hasPending, hasSuccess bool
 	for _, e := range entries {
-		conclusion := strings.ToUpper(strings.TrimSpace(e.Conclusion))
-		status := strings.ToUpper(strings.TrimSpace(e.Status))
-		state := strings.ToUpper(strings.TrimSpace(e.State))
-
-		switch conclusion {
-		case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE":
-			return ChecksFailure
-		case "SUCCESS", "NEUTRAL", "SKIPPED":
-			hasSuccess = true
-			continue
-		}
-
-		if conclusion == "" && status != "" {
-			switch status {
-			case "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED":
-				hasPending = true
+		conclusion := strings.TrimSpace(e.Conclusion)
+		if conclusion != "" {
+			switch conclusion {
+			case "SUCCESS", "NEUTRAL", "SKIPPED":
+				hasSuccess = true
 				continue
+			case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE":
+				return ChecksFailure
+			default:
+				switch strings.ToUpper(conclusion) {
+				case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE":
+					return ChecksFailure
+				case "SUCCESS", "NEUTRAL", "SKIPPED":
+					hasSuccess = true
+					continue
+				}
+			}
+		} else if status := strings.TrimSpace(e.Status); status != "" {
+			switch status {
 			case "COMPLETED":
 				hasSuccess = true
 				continue
+			case "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED":
+				hasPending = true
+				continue
+			default:
+				switch strings.ToUpper(status) {
+				case "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED":
+					hasPending = true
+					continue
+				case "COMPLETED":
+					hasSuccess = true
+					continue
+				}
 			}
 		}
 
-		switch state {
-		case "FAILURE", "ERROR":
-			return ChecksFailure
-		case "PENDING", "EXPECTED":
-			hasPending = true
-		case "SUCCESS":
-			hasSuccess = true
+		if state := strings.TrimSpace(e.State); state != "" {
+			switch state {
+			case "SUCCESS":
+				hasSuccess = true
+			case "FAILURE", "ERROR":
+				return ChecksFailure
+			case "PENDING", "EXPECTED":
+				hasPending = true
+			default:
+				switch strings.ToUpper(state) {
+				case "FAILURE", "ERROR":
+					return ChecksFailure
+				case "PENDING", "EXPECTED":
+					hasPending = true
+				case "SUCCESS":
+					hasSuccess = true
+				}
+			}
 		}
 	}
 	if hasPending {

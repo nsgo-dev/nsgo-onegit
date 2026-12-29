@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-onegit/gitview/host"
@@ -143,8 +142,8 @@ func (g Git) Run(dir string, args ...string) (string, error) {
 }
 
 func (g Git) runFor(timeout time.Duration, dir string, args ...string) (string, error) {
-	out, err := g.output(timeout, dir, args...)
-	return strings.TrimSpace(string(out)), err
+	out, err := g.outputString(timeout, dir, args...)
+	return strings.TrimSpace(out), err
 }
 
 // output runs git and returns its standard output untrimmed.
@@ -152,9 +151,25 @@ func (g Git) output(timeout time.Duration, dir string, args ...string) ([]byte, 
 	return g.outputWith(timeout, dir, nil, args...)
 }
 
+// outputString runs git and returns its standard output untrimmed as a string,
+// streaming directly into a strings.Builder to avoid copying []byte to string.
+func (g Git) outputString(timeout time.Duration, dir string, args ...string) (string, error) {
+	return g.programString(timeout, "git", dir, nil, nil, args...)
+}
+
 // outputWith runs git with input as its standard input, unless it is nil.
 func (g Git) outputWith(timeout time.Duration, dir string, input []byte, args ...string) ([]byte, error) {
 	return g.program(timeout, "git", dir, input, nil, args...)
+}
+
+func (g Git) mergedEnv(env []string) []string {
+	if len(env) == 0 {
+		return g.env
+	}
+	if len(g.env) == 0 {
+		return env
+	}
+	return append(slices.Clone(g.env), env...)
 }
 
 // program runs name with env added to g's environment.
@@ -163,7 +178,7 @@ func (g Git) program(timeout time.Duration, name, dir string, input []byte, env 
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	err := host.Run(ctx, g.host(), host.Command{Name: name, Args: args, Dir: dir,
-		Env: append(slices.Clone(g.env), env...), Stdin: input, Stdout: &stdout, Stderr: &stderr})
+		Env: g.mergedEnv(env), Stdin: input, Stdout: &stdout, Stderr: &stderr})
 	if g.onCommand != nil && name == "git" {
 		g.onCommand(args, stdout.String(), stderr.String(), err)
 	}
@@ -174,6 +189,28 @@ func (g Git) program(timeout time.Duration, name, dir string, input []byte, env 
 		return nil, err
 	}
 	return stdout.Bytes(), nil
+}
+
+// programString runs name with env added to g's environment, returning stdout
+// via strings.Builder so large Git outputs avoid a full []byte-to-string copy.
+func (g Git) programString(timeout time.Duration, name, dir string, input []byte, env []string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(g.context(), timeout)
+	defer cancel()
+	var stdout strings.Builder
+	var stderr bytes.Buffer
+	err := host.Run(ctx, g.host(), host.Command{Name: name, Args: args, Dir: dir,
+		Env: g.mergedEnv(env), Stdin: input, Stdout: &stdout, Stderr: &stderr})
+	out := stdout.String()
+	if g.onCommand != nil && name == "git" {
+		g.onCommand(args, out, stderr.String(), err)
+	}
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", errors.New(msg)
+		}
+		return "", err
+	}
+	return out, nil
 }
 
 func (g Git) withEnv(values ...string) Git {
@@ -247,21 +284,20 @@ func (g Git) CommitsForRefs(path string, refSpecs []string) ([]Commit, error) {
 			return nil, nil
 		}
 	}
-	out, err := g.output(historyTimeout, path, append(args, "--")...)
+	out, err := g.outputString(historyTimeout, path, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}
-	return parseCommits(string(out)), nil
+	return parseCommits(out), nil
 }
 
 // HeadAncestors lists HEAD and every commit reachable from HEAD.
 func (g Git) HeadAncestors(path string) (map[string]bool, error) {
-	out, err := g.output(historyTimeout, path, "--no-optional-locks", "rev-list", "HEAD")
+	s, err := g.outputString(historyTimeout, path, "--no-optional-locks", "rev-list", "HEAD")
 	if err != nil {
 		return nil, err
 	}
-	s := string(out)
-	ancestors := make(map[string]bool, bytes.Count(out, []byte{'\n'})+1)
+	ancestors := make(map[string]bool, strings.Count(s, "\n")+1)
 	for len(s) > 0 {
 		var line string
 		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
@@ -269,7 +305,7 @@ func (g Git) HeadAncestors(path string) (map[string]bool, error) {
 		} else {
 			line, s = s, ""
 		}
-		line = trimSpaceStringFast(line)
+		line = strings.TrimSpace(line)
 		if line != "" {
 			ancestors[line] = true
 		}
@@ -277,122 +313,18 @@ func (g Git) HeadAncestors(path string) (map[string]bool, error) {
 	return ancestors, nil
 }
 
-var rfc3339FixedZones [2880]atomic.Pointer[time.Location]
-
-func fixedZoneMinutes(offsetMin int) *time.Location {
-	idx := offsetMin + 1440
-	if idx < 0 || idx >= len(rfc3339FixedZones) {
-		return time.FixedZone("", offsetMin*60)
-	}
-	if loc := rfc3339FixedZones[idx].Load(); loc != nil {
-		return loc
-	}
-	loc := time.FixedZone("", offsetMin*60)
-	rfc3339FixedZones[idx].Store(loc)
-	return loc
-}
-
-func parse2Digits(a, b byte) (int, bool) {
-	if a < '0' || a > '9' || b < '0' || b > '9' {
-		return 0, false
-	}
-	return int(a-'0')*10 + int(b-'0'), true
-}
-
-func daysInMonth(year, month int) int {
-	switch month {
-	case 4, 6, 9, 11:
-		return 30
-	case 2:
-		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
-			return 29
+// parseRFC3339 parses an RFC3339 timestamp using stdlib time.Time.UnmarshalText
+// via a stack buffer, avoiding layout token parsing and heap allocations.
+func parseRFC3339(s string) (time.Time, error) {
+	var t time.Time
+	var buf [40]byte
+	if len(s) <= len(buf) {
+		n := copy(buf[:], s)
+		if err := t.UnmarshalText(buf[:n]); err == nil {
+			return t, nil
 		}
-		return 28
-	default:
-		return 31
 	}
-}
-
-func civilDaysFromEpoch(y, m, d int) int64 {
-	if m <= 2 {
-		y--
-	}
-	era := y / 400
-	if y < 0 && y%400 != 0 {
-		era--
-	}
-	yoe := y - era*400
-	mp := m - 3
-	if mp < 0 {
-		mp += 12
-	}
-	doy := (153*mp+2)/5 + d - 1
-	doe := yoe*365 + yoe/4 - yoe/100 + doy
-	return int64(era)*146097 + int64(doe) - 719468
-}
-
-// parseRFC3339Fast parses standard Git ISO-8601/RFC3339 timestamps
-// ("YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DDTHH:MM:SS±HH:MM") without allocating,
-// falling back to time.Parse for non-standard forms.
-func parseRFC3339Fast(s string) (time.Time, error) {
-	n := len(s)
-	if (n != 20 && n != 25) || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
-		return time.Parse(time.RFC3339, s)
-	}
-	y1, ok1 := parse2Digits(s[0], s[1])
-	y2, ok2 := parse2Digits(s[2], s[3])
-	mon, ok3 := parse2Digits(s[5], s[6])
-	day, ok4 := parse2Digits(s[8], s[9])
-	hour, ok5 := parse2Digits(s[11], s[12])
-	min, ok6 := parse2Digits(s[14], s[15])
-	sec, ok7 := parse2Digits(s[17], s[18])
-	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
-		return time.Parse(time.RFC3339, s)
-	}
-	year := y1*100 + y2
-	if mon < 1 || mon > 12 || day < 1 || day > daysInMonth(year, mon) || hour > 23 || min > 59 || sec > 59 {
-		return time.Parse(time.RFC3339, s)
-	}
-	offsetMin := 0
-	var loc *time.Location
-	if n == 20 {
-		if s[19] != 'Z' {
-			return time.Parse(time.RFC3339, s)
-		}
-		loc = time.UTC
-	} else {
-		sign := 1
-		switch s[19] {
-		case '+':
-		case '-':
-			sign = -1
-		default:
-			return time.Parse(time.RFC3339, s)
-		}
-		if s[22] != ':' {
-			return time.Parse(time.RFC3339, s)
-		}
-		tzH, okH := parse2Digits(s[20], s[21])
-		tzM, okM := parse2Digits(s[23], s[24])
-		if !okH || !okM || tzH > 23 || tzM > 59 {
-			return time.Parse(time.RFC3339, s)
-		}
-		offsetMin = sign * (tzH*60 + tzM)
-		loc = fixedZoneMinutes(offsetMin)
-	}
-	unixSec := civilDaysFromEpoch(year, mon, day)*86400 + int64(hour*3600+min*60+sec) - int64(offsetMin*60)
-	return time.Unix(unixSec, 0).In(loc), nil
-}
-
-func trimSpaceStringFast(s string) string {
-	n := len(s)
-	if n == 0 {
-		return s
-	}
-	if s[0] > ' ' && s[0] < 0x80 && s[n-1] > ' ' && s[n-1] < 0x80 {
-		return s
-	}
-	return strings.TrimSpace(s)
+	return time.Parse(time.RFC3339, s)
 }
 
 func parseCommits(out string) []Commit {
@@ -431,10 +363,10 @@ func parseCommits(out string) []Commit {
 		if !ok || fields[0] == "" {
 			continue
 		}
-		authored, _ := parseRFC3339Fast(fields[6])
+		authored, _ := parseRFC3339(fields[6])
 		committed := authored
 		if fields[9] != fields[6] {
-			committed, _ = parseRFC3339Fast(fields[9])
+			committed, _ = parseRFC3339(fields[9])
 		}
 		var parents []string
 		if p := fields[2]; p != "" {
@@ -492,7 +424,7 @@ func parseCommits(out string) []Commit {
 			Author: fields[4], AuthorEmail: fields[5], AuthorDate: authored,
 			Committer: fields[7], CommitterEmail: fields[8], CommitDate: committed,
 			CoAuthors: coAuthors,
-			Subject:   fields[11], Body: trimSpaceStringFast(record),
+			Subject:   fields[11], Body: strings.TrimSpace(record),
 		})
 	}
 	return commits
@@ -562,43 +494,17 @@ type Refs struct {
 	Branches, Remotes, Tags []Ref
 }
 
-func parseInt64String(s string) (int64, bool) {
-	if len(s) == 0 {
-		return 0, false
-	}
-	neg := false
-	if s[0] == '-' {
-		neg = true
-		s = s[1:]
-		if len(s) == 0 {
-			return 0, false
-		}
-	}
-	var n int64
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int64(c-'0')
-	}
-	if neg {
-		return -n, true
-	}
-	return n, true
-}
-
 // Refs reads the branches, remote branches and tags of the repository
 // containing path. A tag names the commit it points at, peeled through an
 // annotated tag; a remote's HEAD alias is left out.
 func (g Git) Refs(path string) (Refs, error) {
-	raw, err := g.output(readTimeout, path, "for-each-ref",
+	raw, err := g.outputString(readTimeout, path, "for-each-ref",
 		"--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(creatordate:unix)",
 		"refs/heads", "refs/remotes", "refs/tags")
 	if err != nil {
 		return Refs{}, err
 	}
-	out := strings.TrimSpace(string(raw))
+	out := strings.TrimSpace(raw)
 	if out == "" {
 		return Refs{}, nil
 	}
@@ -642,7 +548,7 @@ func (g Git) Refs(path string) (Refs, error) {
 		}
 		if hasDate {
 			if tsStr := strings.TrimSpace(f6); tsStr != "" {
-				if ts, ok := parseInt64String(tsStr); ok && ts > 0 {
+				if ts, err := strconv.ParseInt(tsStr, 10, 64); err == nil && ts > 0 {
 					ref.Date = time.Unix(ts, 0)
 				}
 			}
@@ -946,20 +852,20 @@ func (g Git) WorktreeStatus(path string) (Changes, error) {
 
 // untracked lists the worktree's untracked files at top as additions.
 func (g Git) untracked(top string) ([]FileChange, error) {
-	raw, err := g.output(readTimeout, top, "ls-files", "--others", "--exclude-standard", "-z")
+	raw, err := g.outputString(readTimeout, top, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	est := bytes.Count(raw, []byte{0})
+	est := strings.Count(raw, "\x00")
 	files := make([]FileChange, 0, est)
 	ctx, cancel := context.WithTimeout(g.context(), readTimeout)
 	defer cancel()
 	h := g.host()
 	goos := h.OS()
-	rem := string(raw)
+	rem := raw
 	for len(rem) > 0 {
 		var name string
 		if idx := strings.IndexByte(rem, 0); idx >= 0 {
@@ -1033,12 +939,11 @@ func nextNulField(s string) (field, rest string, ok bool) {
 // lines. diff is the command and its revisions, as "diff" and a commit.
 func (g Git) diffFiles(top string, diff ...string) ([]FileChange, error) {
 	args := append([]string{"--no-optional-locks"}, diff[0], "--name-status", "-z", "-M")
-	out, err := g.output(readTimeout, top, append(args, diff[1:]...)...)
+	s, err := g.outputString(readTimeout, top, append(args, diff[1:]...)...)
 	if err != nil {
 		return nil, err
 	}
-	s := string(out)
-	files := make([]FileChange, 0, bytes.Count(out, []byte{0})/2)
+	files := make([]FileChange, 0, strings.Count(s, "\x00")/2)
 	for {
 		status, rest, ok := nextNulField(s)
 		if !ok || status == "" {
@@ -1117,12 +1022,12 @@ func (g Git) countLines(top string, files []FileChange, diff []string) error {
 		// Binary files report "-", which counts as zero.
 		var added, deleted int
 		if len(addBytes) > 0 && addBytes[0] != '-' {
-			if v, ok := parseInt64Bytes(addBytes); ok {
+			if v, err := strconv.ParseInt(string(addBytes), 10, 64); err == nil {
 				added = int(v)
 			}
 		}
 		if len(delBytes) > 0 && delBytes[0] != '-' {
-			if v, ok := parseInt64Bytes(delBytes); ok {
+			if v, err := strconv.ParseInt(string(delBytes), 10, 64); err == nil {
 				deleted = int(v)
 			}
 		}
@@ -1393,7 +1298,7 @@ func (g Git) CommitFiles(path, hash string) (Changes, error) {
 	if err != nil {
 		return Changes{}, err
 	}
-	out, err := g.output(readTimeout, top, "ls-tree", "-r", "--name-only", "-z", hash)
+	out, err := g.outputString(readTimeout, top, "ls-tree", "-r", "--name-only", "-z", hash)
 	if err != nil {
 		return Changes{}, err
 	}
@@ -1401,9 +1306,9 @@ func (g Git) CommitFiles(path, hash string) (Changes, error) {
 	if len(out) == 0 {
 		return files, nil
 	}
-	est := bytes.Count(out, []byte{0})
+	est := strings.Count(out, "\x00")
 	list := make([]FileChange, 0, est)
-	rem := string(out)
+	rem := out
 	sorted := true
 	prev := ""
 	for len(rem) > 0 {
@@ -1437,7 +1342,7 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 	if err != nil {
 		return Changes{}, err
 	}
-	out, err := g.output(readTimeout, top, "--no-optional-locks", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	out, err := g.outputString(readTimeout, top, "--no-optional-locks", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return Changes{}, err
 	}
@@ -1445,9 +1350,9 @@ func (g Git) WorktreeFiles(path string) (Changes, error) {
 	if len(out) == 0 {
 		return files, nil
 	}
-	est := bytes.Count(out, []byte{0})
+	est := strings.Count(out, "\x00")
 	names := make([]string, 0, est)
-	rem := string(out)
+	rem := out
 	sorted := true
 	hasDup := false
 	prev := ""
@@ -1622,12 +1527,12 @@ func (g Git) Remotes(path string) (Remotes, error) {
 		return r, err
 	}
 	r.Names = strings.Fields(out)
-	raw, err := g.output(readTimeout, path, "for-each-ref", "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)",
+	raw, err := g.outputString(readTimeout, path, "for-each-ref", "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)",
 		"refs/heads", "refs/remotes")
 	if err != nil {
 		return r, err
 	}
-	out = strings.TrimSpace(string(raw))
+	out = strings.TrimSpace(raw)
 	if out == "" {
 		return r, nil
 	}
@@ -1879,8 +1784,8 @@ func (g Git) BranchDates(path string) ([]BranchDate, error) {
 		if !ok || name == "" {
 			continue
 		}
-		seconds, ok := parseInt64String(secStr)
-		if !ok {
+		seconds, err := strconv.ParseInt(secStr, 10, 64)
+		if err != nil {
 			continue
 		}
 		dates = append(dates, BranchDate{Name: name, Date: time.Unix(seconds, 0)})
@@ -1950,7 +1855,7 @@ func (g Git) Stashes(path string) ([]Stash, error) {
 		if !ok {
 			continue
 		}
-		date, _ := parseRFC3339Fast(f3)
+		date, _ := parseRFC3339(f3)
 		stashes = append(stashes, Stash{Hash: f0, Name: f1, Message: f2, Date: date})
 	}
 	return stashes, nil

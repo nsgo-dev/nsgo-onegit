@@ -633,6 +633,9 @@ func (v *View) historyList(cx *core.Scope) core.Node {
 		OnSelectionChange: func(s *ui.Selection) {
 			if hash, ok := s.Cursor().(string); ok && s.Has(hash) {
 				wasRef := v.ref != ""
+				if !wasRef && h.selected == hash {
+					return
+				}
 				v.ref = ""
 				v.selectCommit(hash)
 				if wasRef {
@@ -709,33 +712,11 @@ func (v *View) findBar(cx *core.Scope) core.Node {
 	}}
 }
 
-// formatCommitDate formats t in local time as "2006-01-02 15:04" without
-// time.Format layout parsing overhead.
+// formatCommitDate formats t in local time as "2006-01-02 15:04" using a
+// stack buffer to avoid intermediate allocations.
 func formatCommitDate(t time.Time) string {
-	lt := t.Local()
-	y, mon, d := lt.Date()
-	hr, min, _ := lt.Clock()
-	if y < 0 || y > 9999 {
-		return lt.Format("2006-01-02 15:04")
-	}
-	var buf [16]byte
-	buf[0] = byte('0' + y/1000)
-	buf[1] = byte('0' + (y/100)%10)
-	buf[2] = byte('0' + (y/10)%10)
-	buf[3] = byte('0' + y%10)
-	buf[4] = '-'
-	buf[5] = byte('0' + int(mon)/10)
-	buf[6] = byte('0' + int(mon)%10)
-	buf[7] = '-'
-	buf[8] = byte('0' + d/10)
-	buf[9] = byte('0' + d%10)
-	buf[10] = ' '
-	buf[11] = byte('0' + hr/10)
-	buf[12] = byte('0' + hr%10)
-	buf[13] = ':'
-	buf[14] = byte('0' + min/10)
-	buf[15] = byte('0' + min%10)
-	return string(buf[:])
+	var buf [24]byte
+	return string(t.Local().AppendFormat(buf[:0], "2006-01-02 15:04"))
 }
 
 // commitRow shows a commit's graph, refs, subject, author, hash and date,
@@ -760,12 +741,19 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		}
 		return h.rows
 	})
-	at := func() Commit {
+	commitMemo := core.NewMemoFunc(cx, func() Commit {
 		v.track()
 		c, _ := v.commitAt(item().Index)
 		return c
-	}
+	}, func(a, b Commit) bool {
+		return a.Hash == b.Hash && a.Subject == b.Subject && a.Body == b.Body &&
+			a.Author == b.Author && a.AuthorEmail == b.AuthorEmail &&
+			a.AuthorDate.Equal(b.AuthorDate) &&
+			slices.Equal(a.Refs, b.Refs) && slices.Equal(a.CoAuthors, b.CoAuthors)
+	})
+	at := commitMemo.Get
 	pills := core.NewMemoFunc(cx, func() look {
+		v.track()
 		c := at()
 		bisect := ""
 		if len(v.repo.bisect.Bad) > 0 && v.repo.bisect.Bad[c.Hash] {
@@ -796,10 +784,15 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 			a.bisect == b.bisect && a.worktreeMask == b.worktreeMask && a.rows == b.rows &&
 			slices.Equal(a.refs, b.refs)
 	})
+	isHead := core.NewMemo(cx, func() bool {
+		v.track()
+		c := at()
+		return c.Hash != "" && c.Hash == v.repo.head
+	})
 	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
 			s := core.Style{Color: colors.Text()}
-			if c := at(); c.Hash != "" && c.Hash == v.repo.head {
+			if isHead.Get() {
 				s.FontWeight = ui.Bold
 			}
 			return s

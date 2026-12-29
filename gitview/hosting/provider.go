@@ -80,31 +80,27 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 	}
 
 	var scheme, host, port, rawPath string
-	if sep := strings.Index(raw, "://"); sep >= 0 {
-		if sc, h, p, rp, ok := parseSimpleRemoteURL(raw, sep); ok {
-			scheme, host, port, rawPath = sc, h, p, rp
-		} else {
-			u, err := url.Parse(raw)
-			if err != nil {
-				return RepoRef{}, false
-			}
-			scheme = toLowerASCII(u.Scheme)
-			switch scheme {
-			case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
-			default:
-				return RepoRef{}, false
-			}
-			host = u.Hostname()
-			if host == "" {
-				return RepoRef{}, false
-			}
-			if scheme == "http" || scheme == "https" {
-				port = u.Port()
-			}
-			rawPath = u.EscapedPath()
-			if rawPath == "" {
-				rawPath = u.Path
-			}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return RepoRef{}, false
+		}
+		scheme = strings.ToLower(u.Scheme)
+		switch scheme {
+		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+		default:
+			return RepoRef{}, false
+		}
+		host = u.Hostname()
+		if host == "" {
+			return RepoRef{}, false
+		}
+		if scheme == "http" || scheme == "https" {
+			port = u.Port()
+		}
+		rawPath = u.EscapedPath()
+		if rawPath == "" {
+			rawPath = u.Path
 		}
 	} else {
 		// SCP-like syntax: [user@]host:path
@@ -130,7 +126,7 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 		rawPath = pathPart
 	}
 
-	hostLower := toLowerASCII(host)
+	hostLower := strings.ToLower(host)
 	if hostLower == "" {
 		return RepoRef{}, false
 	}
@@ -234,73 +230,6 @@ func ParseRemoteURLWithHosts(rawURL string, customHosts HostMapping) (RepoRef, b
 			WebURL:   webScheme + "://" + hostWithPort + "/" + owner + "/" + name,
 		}, true
 	}
-}
-
-func toLowerASCII(s string) string {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			return strings.ToLower(s)
-		}
-		if c >= 0x80 {
-			return strings.ToLower(s)
-		}
-	}
-	return s
-}
-
-// parseSimpleRemoteURL parses standard ASCII scheme://[user@]host[:port]/path
-// remote URLs without allocating a *url.URL via url.Parse. Returns ok=false for
-// IPv6 literals, query/fragment, percent-encoding, or unusual characters so the
-// caller falls back to url.Parse.
-func parseSimpleRemoteURL(raw string, sep int) (scheme, host, port, rawPath string, ok bool) {
-	scheme = toLowerASCII(raw[:sep])
-	switch scheme {
-	case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
-	default:
-		return "", "", "", "", false
-	}
-	rest := raw[sep+3:]
-	// Bail out to url.Parse on characters requiring full RFC 3986 handling.
-	for i := 0; i < len(rest); i++ {
-		c := rest[i]
-		if c <= 0x20 || c >= 0x7f || c == '%' || c == '?' || c == '#' || c == '[' || c == ']' || c == '\\' {
-			return "", "", "", "", false
-		}
-	}
-	slash := strings.IndexByte(rest, '/')
-	if slash <= 0 {
-		return "", "", "", "", false
-	}
-	authority := rest[:slash]
-	rawPath = rest[slash:]
-	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-		authority = authority[at+1:]
-	}
-	if authority == "" {
-		return "", "", "", "", false
-	}
-	if colon := strings.IndexByte(authority, ':'); colon >= 0 {
-		host = authority[:colon]
-		p := authority[colon+1:]
-		if p == "" || strings.IndexByte(p, ':') >= 0 {
-			return "", "", "", "", false
-		}
-		for i := 0; i < len(p); i++ {
-			if p[i] < '0' || p[i] > '9' {
-				return "", "", "", "", false
-			}
-		}
-		if scheme == "http" || scheme == "https" {
-			port = p
-		}
-	} else {
-		host = authority
-	}
-	if host == "" {
-		return "", "", "", "", false
-	}
-	return scheme, host, port, rawPath, true
 }
 
 func joinSegments(segs []string) string {

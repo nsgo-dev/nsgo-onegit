@@ -1456,7 +1456,7 @@ func (v *View) refsKey() string {
 	}
 	b.WriteByte(0)
 	if !v.opts.HideCurrentChanges {
-		added, deleted := lineTotals(v.current.changes.Files)
+		added, deleted := v.current.lineTotals()
 		b.Write(strconv.AppendInt(numBuf[:0], int64(added), 10))
 		b.WriteByte(',')
 		b.Write(strconv.AppendInt(numBuf[:0], int64(deleted), 10))

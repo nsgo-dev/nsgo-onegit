@@ -132,8 +132,26 @@ func ConflictHunkCount(blocks []ConflictBlock) (total, unresolved int) {
 
 // BuildResolvedText assembles the resolved file content from blocks.
 func BuildResolvedText(blocks []ConflictBlock) string {
+	total := 0
+	for i := range blocks {
+		b := &blocks[i]
+		if !b.IsConflict {
+			total += len(b.Text)
+			continue
+		}
+		switch b.Choice {
+		case ChoiceOurs:
+			total += len(b.Ours)
+		case ChoiceTheirs:
+			total += len(b.Theirs)
+		case ChoiceBoth:
+			total += len(b.Ours) + len(b.Theirs)
+		}
+	}
 	var out strings.Builder
-	for _, b := range blocks {
+	out.Grow(total)
+	for i := range blocks {
+		b := &blocks[i]
 		if !b.IsConflict {
 			out.WriteString(b.Text)
 			continue

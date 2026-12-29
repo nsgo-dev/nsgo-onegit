@@ -122,17 +122,40 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 	return out
 }
 
-// inRegion reports whether line of side is one of r's.
-func inRegion(r diff.Region, side diffSide, line int) bool {
-	lines := r.New
-	if side == sideOld {
-		lines = r.Old
+// regionLookup prepares O(log N) or O(1) membership checks for a diff.Region
+// once before scanning changed lines, avoiding repeated IsSorted scans.
+type regionLookup struct {
+	old, new           []int
+	oldSorted, newSort bool
+}
+
+func newRegionLookup(r diff.Region) regionLookup {
+	return regionLookup{
+		old:       r.Old,
+		new:       r.New,
+		oldSorted: len(r.Old) >= 16 && slices.IsSorted(r.Old),
+		newSort:   len(r.New) >= 16 && slices.IsSorted(r.New),
 	}
-	if len(lines) >= 16 && slices.IsSorted(lines) {
-		_, ok := slices.BinarySearch(lines, line)
+}
+
+func (rl regionLookup) contains(side diffSide, line int) bool {
+	if side == sideOld {
+		if rl.oldSorted {
+			_, ok := slices.BinarySearch(rl.old, line)
+			return ok
+		}
+		return slices.Contains(rl.old, line)
+	}
+	if rl.newSort {
+		_, ok := slices.BinarySearch(rl.new, line)
 		return ok
 	}
-	return slices.Contains(lines, line)
+	return slices.Contains(rl.new, line)
+}
+
+// inRegion reports whether line of side is one of r's.
+func inRegion(r diff.Region, side diffSide, line int) bool {
+	return newRegionLookup(r).contains(side, line)
 }
 
 // stagingText is the index version of the shown file after staging the
@@ -219,7 +242,8 @@ func (v *View) asShown(p *filePane) func(git Git) error {
 
 // stageRegion stages or unstages the lines of r.
 func (v *View) stageRegion(p *filePane, r diff.Region) {
-	v.stageLines(p, func(side diffSide, line int) bool { return inRegion(r, side, line) })
+	rl := newRegionLookup(r)
+	v.stageLines(p, rl.contains)
 }
 
 // discardRegion asks to discard the lines of r from the shown file's
@@ -228,7 +252,8 @@ func (v *View) discardRegion(p *filePane, r diff.Region) {
 	if !v.canStage() || p.file.Area != AreaUnstaged || p.file.Status != 'M' || !p.compared {
 		return
 	}
-	text := pickLines(p.before, p.after, func(side diffSide, line int) bool { return !inRegion(r, side, line) })
+	rl := newRegionLookup(r)
+	text := pickLines(p.before, p.after, func(side diffSide, line int) bool { return !rl.contains(side, line) })
 	if bytes.Equal(text, p.after) {
 		return
 	}

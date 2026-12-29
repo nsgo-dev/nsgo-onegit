@@ -45,6 +45,10 @@ type filePane struct {
 	tree         changeTree
 	rootsAnyBuf  []any
 	childAnyKeys map[string][]any
+	addedTotal   int
+	deletedTotal int
+	totalsValid  bool
+	totalsCount  int
 	lists        [3]fileList
 	open         map[string]bool
 	shown        map[string]bool
@@ -257,6 +261,9 @@ func (v *View) arrangeFiles(p *filePane) {
 	if p.childAnyKeys != nil {
 		clear(p.childAnyKeys)
 	}
+	p.addedTotal, p.deletedTotal = lineTotals(p.changes.Files)
+	p.totalsCount = len(p.changes.Files)
+	p.totalsValid = true
 	shown := map[string]bool{}
 	for _, key := range p.tree.directories() {
 		if !p.shown[key] && !p.browse {
@@ -296,6 +303,15 @@ func (v *View) arrangeFiles(p *filePane) {
 			}
 		}
 	}
+}
+
+// lineTotals returns the cached total added and deleted lines across the
+// pane's files, falling back to scanning when files were populated directly.
+func (p *filePane) lineTotals() (added, deleted int) {
+	if p.totalsValid && p.totalsCount == len(p.changes.Files) {
+		return p.addedTotal, p.deletedTotal
+	}
+	return lineTotals(p.changes.Files)
 }
 
 // keptSelection keeps the selected file's key while it is still listed, or
@@ -609,24 +625,24 @@ func (v *View) fileList(cx *core.Scope, p *filePane, area Area, empty string) co
 
 // fileRow is a file's or directory's row in a pane's tree: a changed file
 // with its status and changed lines, a browsed one with its icon.
+// A single memo gates unrelated view invalidations while reactive child
+// bindings update in place as virtualized tree cells recycle, only remounting
+// when a cell switches between renamed (tooltipped) and normal rows.
 func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string) core.Node {
 	colors := ui.ColorsOf(cx)
-	node := func() *changeNode {
-		v.track()
-		if n := p.tree.nodes[key()]; n != nil {
-			return n
-		}
-		return &changeNode{}
-	}
 	type fileRowLook struct {
 		name           string
 		isDir          bool
 		status         byte
 		added, deleted int
-		oldPath        string
+		oldPath, path  string
 	}
 	look := core.NewMemo(cx, func() fileRowLook {
-		n := node()
+		v.track()
+		n := p.tree.nodes[key()]
+		if n == nil {
+			return fileRowLook{}
+		}
 		return fileRowLook{
 			name:    n.name,
 			isDir:   n.children != nil,
@@ -634,26 +650,143 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 			added:   n.file.Added,
 			deleted: n.file.Deleted,
 			oldPath: n.file.OldPath,
+			path:    n.file.Path,
 		}
 	})
-	content := core.Dynamic(func(cx *core.Scope) core.Node {
-		look.Get()
-		var out core.Node
-		cx.Untrack(func() {
-			n := node()
-			if p.browse && n.children == nil {
-				out = row(6, fileIcon(cx, n.name, 14), line(n.name, 13, ui.Regular, colors.Text))
-				return
+	buildRow := func() core.Node {
+		icon := core.Icon{
+			SVGFunc: func() *core.SVG {
+				l := look.Get()
+				if l.isDir {
+					return lucide.Folder()
+				}
+				return fileKindOf(l.name).icon()
+			},
+			Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.NoShrink},
+			StyleFunc: func() core.Style {
+				l := look.Get()
+				if l.isDir {
+					return core.Style{Color: colors.Muted()}
+				}
+				k := fileKindOf(l.name)
+				if k.color != nil {
+					return core.Style{Color: k.color()}
+				}
+				return core.Style{Color: colors.Muted()}
+			},
+		}
+		nameText := core.Text{
+			ContentFunc: func() string { return look.Get().name },
+			MaxLines:    1,
+			Style:       core.Style{FontSize: 13, FontWeight: ui.Regular, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			StyleFunc: func() core.Style {
+				l := look.Get()
+				s := core.Style{Color: colors.Text()}
+				if !p.browse && !l.isDir && l.status == 'D' {
+					s.TextDecoration = core.TextDecorationLineThrough
+				}
+				return s
+			},
+		}
+		children := []core.Node{icon, nameText}
+		if !p.browse {
+			addedText := core.Text{
+				ContentFunc: func() string {
+					l := look.Get()
+					if l.isDir || l.added <= 0 {
+						return ""
+					}
+					return "+" + strconv.Itoa(l.added)
+				},
+				MaxLines: 1,
+				Style:    core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					l := look.Get()
+					if l.isDir || l.added <= 0 {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{Color: colors.Up()}
+				},
 			}
-			r := changeTreeRow(cx, n.name, n.file.Status, n.file.Added, n.file.Deleted, n.children != nil)
-			if n.file.Status == 'R' {
-				out = ui.Tooltip{Text: n.file.OldPath + " → " + n.file.Path, Trigger: r}
-				return
+			deletedText := core.Text{
+				ContentFunc: func() string {
+					l := look.Get()
+					if l.isDir || l.deleted <= 0 {
+						return ""
+					}
+					return "−" + strconv.Itoa(l.deleted)
+				},
+				MaxLines: 1,
+				Style:    core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					l := look.Get()
+					if l.isDir || l.deleted <= 0 {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{Color: colors.Danger()}
+				},
 			}
-			out = r
+			statusText := core.Text{
+				ContentFunc: func() string {
+					l := look.Get()
+					if l.isDir || l.added != 0 || l.deleted != 0 || l.status == 0 {
+						return ""
+					}
+					return string(l.status)
+				},
+				MaxLines: 1,
+				Style:    core.Style{FontSize: 12, FontWeight: ui.Bold, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					l := look.Get()
+					if l.isDir || l.added != 0 || l.deleted != 0 || l.status == 0 {
+						return core.Style{Display: core.DisplayNone}
+					}
+					color := colors.Warn
+					switch l.status {
+					case 'A':
+						color = colors.Up
+					case 'D':
+						color = colors.Danger
+					case 'R':
+						color = colors.Accent
+					}
+					return core.Style{Color: color()}
+				},
+			}
+			children = append(children, addedText, deletedText, statusText)
+		}
+		r := row(6, children...)
+		r.Style.FlexGrow, r.Style.FlexShrink, r.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
+		return r
+	}
+	var content core.Node
+	if p.browse {
+		content = buildRow()
+	} else {
+		isRename := core.NewMemo(cx, func() bool {
+			l := look.Get()
+			return !l.isDir && l.status == 'R'
 		})
-		return out
-	})
+		content = core.Dynamic(func(cx *core.Scope) core.Node {
+			renamed := isRename.Get()
+			var out core.Node
+			cx.Untrack(func() {
+				r := buildRow()
+				if renamed {
+					out = ui.Tooltip{
+						TextFunc: func() string {
+							l := look.Get()
+							return l.oldPath + " → " + l.path
+						},
+						Trigger: r,
+					}
+					return
+				}
+				out = r
+			})
+			return out
+		})
+	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			k := key()
