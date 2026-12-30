@@ -307,23 +307,22 @@ func isHexLower(s string) bool {
 // author, co-author, hash or refs contain query, ignoring case, or nil for
 // an empty query.
 func searchCommits(commits []Commit, query string) []int {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
+	pq := prepareFoldQuery(strings.TrimSpace(query))
+	if pq.lower == "" {
 		return nil
 	}
-	ascii := isASCII(query)
-	hasNewline := strings.IndexByte(query, '\n') >= 0
-	canBeHash := ascii && isHexLower(query)
+	hasNewline := strings.IndexByte(pq.lower, '\n') >= 0
+	canBeHash := pq.ascii && isHexLower(pq.lower)
 	var matches []int
 	for i := range commits {
 		c := &commits[i]
-		if (canBeHash && strings.HasPrefix(c.Hash, query)) ||
-			containsFoldPrepared(c.Subject, query, ascii) ||
-			containsFoldPrepared(c.Body, query, ascii) ||
-			containsFoldPrepared(c.Author, query, ascii) ||
-			containsFoldPrepared(c.AuthorEmail, query, ascii) ||
-			coAuthorsMatch(c.CoAuthors, query, ascii) ||
-			refsMatch(c.Refs, query, ascii, hasNewline) {
+		if (canBeHash && strings.HasPrefix(c.Hash, pq.lower)) ||
+			pq.contains(c.Subject) ||
+			pq.contains(c.Body) ||
+			pq.contains(c.Author) ||
+			pq.contains(c.AuthorEmail) ||
+			coAuthorsMatch(c.CoAuthors, pq) ||
+			refsMatch(c.Refs, pq, hasNewline) {
 			if matches == nil {
 				matches = make([]int, 0, min(len(commits)-i, 64))
 			}
@@ -336,27 +335,27 @@ func searchCommits(commits []Commit, query string) []int {
 	return matches
 }
 
-func coAuthorsMatch(people []Person, query string, ascii bool) bool {
+func coAuthorsMatch(people []Person, pq foldQuery) bool {
 	for _, p := range people {
-		if containsFoldPrepared(p.Name, query, ascii) || containsFoldPrepared(p.Email, query, ascii) {
+		if pq.contains(p.Name) || pq.contains(p.Email) {
 			return true
 		}
 	}
 	return false
 }
 
-func refsMatch(refs []string, query string, ascii, hasNewline bool) bool {
+func refsMatch(refs []string, pq foldQuery, hasNewline bool) bool {
 	switch len(refs) {
 	case 0:
 		return false
 	case 1:
-		return containsFoldPrepared(refs[0], query, ascii)
+		return pq.contains(refs[0])
 	}
 	if hasNewline {
-		return containsFoldPrepared(strings.Join(refs, "\n"), query, ascii)
+		return pq.contains(strings.Join(refs, "\n"))
 	}
 	for _, r := range refs {
-		if containsFoldPrepared(r, query, ascii) {
+		if pq.contains(r) {
 			return true
 		}
 	}
@@ -1358,15 +1357,60 @@ func (v *View) reactiveCommitMessage(cx *core.Scope) core.Node {
 		}
 		return true
 	})
+	hasSecondPerson := core.NewMemo(cx, func() bool { return len(extraPeople.Get()) > 0 })
+	firstExtra := func() extraPerson {
+		if extras := extraPeople.Get(); len(extras) > 0 {
+			return extras[0]
+		}
+		return extraPerson{}
+	}
 	secondPerson := core.Dynamic(func(cx *core.Scope) core.Node {
-		extras := extraPeople.Get()
-		if len(extras) == 0 {
+		if !hasSecondPerson.Get() {
 			return nil
 		}
 		var node core.Node
 		cx.Untrack(func() {
-			p := extras[0]
-			node = staticPerson(cx, p.role, p.name, p.email, p.date)
+			nameText := core.Text{
+				ContentFunc: func() string { return firstExtra().name },
+				MaxLines:    1,
+				Style:       core.Style{FontSize: 13, FontWeight: ui.Bold, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				StyleFunc:   textStyle(colors.Text),
+			}
+			roleText := core.Text{
+				ContentFunc: func() string { return firstExtra().role },
+				MaxLines:    1,
+				Style:       core.Style{FontSize: 11, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				StyleFunc:   textStyle(colors.Muted),
+			}
+			emailText := core.Text{
+				ContentFunc: func() string { return firstExtra().email },
+				MaxLines:    1,
+				Style:       core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				StyleFunc:   textStyle(colors.Muted),
+			}
+			dateText := core.Text{
+				ContentFunc: func() string { return formatFullCommitDate(firstExtra().date) },
+				MaxLines:    1,
+				Style:       core.Style{FontSize: 12, FontWeight: ui.Regular, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				StyleFunc: func() core.Style {
+					if firstExtra().date.IsZero() {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{Color: colors.Muted()}
+				},
+			}
+			text := core.View{
+				Selectable: true,
+				Style:      core.Style{Gap: 2, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				Children:   []core.Node{row(6, nameText, roleText), emailText, dateText},
+			}
+			r := row(10, v.reactiveAvatar(cx,
+				func() string { return firstExtra().name },
+				func() string { return firstExtra().email },
+				36,
+			), text)
+			r.Style.FlexGrow, r.Style.FlexShrink, r.Style.FlexBasis, r.Style.MinWidth = 1, core.Shrink(1), core.Pt(0), core.Pt(0)
+			node = r
 		})
 		return node
 	})
@@ -1416,24 +1460,40 @@ func (v *View) reactiveCommitMessage(cx *core.Scope) core.Node {
 	}
 
 	parentsMemo := core.NewMemoFunc(cx, func() []string { return selected.Get().Parents }, slices.Equal)
+	parentCount := core.NewMemo(cx, func() int { return len(parentsMemo.Get()) })
 	parentsNode := core.Dynamic(func(cx *core.Scope) core.Node {
-		parents := parentsMemo.Get()
-		if len(parents) == 0 {
+		n := parentCount.Get()
+		if n == 0 {
 			return nil
 		}
 		var node core.Node
 		cx.Untrack(func() {
-			links := make([]core.Node, 0, len(parents))
-			for _, parent := range parents {
-				p := parent
-				links = append(links, ui.Link{Text: p[:min(len(p), 10)], TestID: "parent-" + p, OnPress: func(core.PressEvent) {
-					wasRef := v.ref != ""
-					v.ref = ""
-					v.revealCommit(p)
-					if wasRef {
-						v.invalidate()
-					}
-				}})
+			links := make([]core.Node, 0, n)
+			for i := 0; i < n; i++ {
+				idx := i
+				links = append(links, ui.Link{
+					TextFunc: func() string {
+						ps := parentsMemo.Get()
+						if idx >= len(ps) {
+							return ""
+						}
+						p := ps[idx]
+						return p[:min(len(p), 10)]
+					},
+					OnPress: func(core.PressEvent) {
+						ps := core.Untracked(cx, parentsMemo.Get)
+						if idx >= len(ps) {
+							return
+						}
+						p := ps[idx]
+						wasRef := v.ref != ""
+						v.ref = ""
+						v.revealCommit(p)
+						if wasRef {
+							v.invalidate()
+						}
+					},
+				})
 			}
 			node = field(v.text("commit_parents"), links...)
 		})

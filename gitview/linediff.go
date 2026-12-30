@@ -91,8 +91,12 @@ func putMyersScratch(sc *myersScratch) {
 
 // appendSplitLines splits data on '\n' into dst, matching bytes.Split(data, []byte("\n")).
 func appendSplitLines(dst [][]byte, data []byte) [][]byte {
-	n := bytes.Count(data, []byte{'\n'}) + 1
-	dst = slices.Grow(dst[:0], n)
+	est := len(data)/48 + 16
+	if cap(dst) < est {
+		dst = slices.Grow(dst[:0], est)
+	} else {
+		dst = dst[:0]
+	}
 	rem := data
 	for {
 		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
@@ -262,15 +266,21 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	}
 	normA, normB := sc.norm[:len(workA)], sc.norm[len(workA):]
 	if cap(sc.normBuf) < midBytes {
-		sc.normBuf = make([]byte, 0, midBytes)
+		sc.normBuf = make([]byte, midBytes)
 	} else {
-		sc.normBuf = sc.normBuf[:0]
+		sc.normBuf = sc.normBuf[:midBytes]
 	}
+	normBuf := sc.normBuf
+	offNorm := 0
 	for i, l := range workA {
-		normA[i], sc.normBuf = appendStrippedWhitespace(sc.normBuf, l)
+		w := stripWhitespaceInto(normBuf[offNorm:], l)
+		normA[i] = normBuf[offNorm : offNorm+w]
+		offNorm += w
 	}
 	for i, l := range workB {
-		normB[i], sc.normBuf = appendStrippedWhitespace(sc.normBuf, l)
+		w := stripWhitespaceInto(normBuf[offNorm:], l)
+		normB[i] = normBuf[offNorm : offNorm+w]
+		offNorm += w
 	}
 	atA, atB := 0, 0
 	changed := false
@@ -342,30 +352,31 @@ func joinLines(lines [][]byte) []byte {
 	return out
 }
 
-// appendStrippedWhitespace appends line with all Unicode whitespace removed
-// into dst and returns the stripped slice along with the updated buffer.
-func appendStrippedWhitespace(dst, line []byte) ([]byte, []byte) {
+// stripWhitespaceInto copies line with all Unicode whitespace removed into
+// dst (which must have len(dst) >= len(line)) and returns the written length.
+func stripWhitespaceInto(dst, line []byte) int {
 	if len(line) == 0 {
-		return dst[len(dst):len(dst)], dst
+		return 0
 	}
-	start := len(dst)
-	dst = slices.Grow(dst, len(line))
-	out := dst[start : start+len(line)]
+	out := dst[:len(line)]
 	w := 0
 	for i := 0; i < len(line); i++ {
 		b := line[i]
-		if b >= utf8.RuneSelf {
-			stripped := stripWhitespaceUnicode(line)
-			dst = append(dst[:start], stripped...)
-			return dst[start:], dst
-		}
-		if b != ' ' && b != '\t' && b != '\r' && b != '\n' && b != '\v' && b != '\f' {
+		if b > ' ' && b < utf8.RuneSelf {
 			out[w] = b
 			w++
+			continue
 		}
+		if b == ' ' || (b >= '\t' && b <= '\r') {
+			continue
+		}
+		if b >= utf8.RuneSelf {
+			return copy(out, stripWhitespaceUnicode(line))
+		}
+		out[w] = b
+		w++
 	}
-	dst = dst[:start+w]
-	return dst[start:], dst
+	return w
 }
 
 // stripWhitespace removes all Unicode whitespace characters from line.
@@ -529,7 +540,7 @@ func editDistanceWithScratch(sc *myersScratch, a, b [][]byte) int {
 					x = int(v[off+k-1]) + 1
 				}
 				y := x - k
-				for x < n && y < m && idA[x] == idB[y] {
+				for uint(x) < uint(len(idA)) && uint(y) < uint(len(idB)) && idA[x] == idB[y] {
 					x, y = x+1, y+1
 				}
 				v[off+k] = int32(x)
@@ -657,7 +668,7 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 					x = int(v[off+k-1]) + 1
 				}
 				y := x - k
-				for x < n && y < m && idA[x] == idB[y] {
+				for uint(x) < uint(len(idA)) && uint(y) < uint(len(idB)) && idA[x] == idB[y] {
 					x, y = x+1, y+1
 				}
 				v[off+k] = int32(x)
@@ -748,7 +759,7 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 		}
 		x, y = px, py
 	}
-	var hunks []lineHunk
+	hunks := make([]lineHunk, 0, min(max(d/2, 4), 128))
 	i, j := 0, 0
 	for i < n || j < m {
 		if i < n && j < m && !deleted[i] && !added[j] {

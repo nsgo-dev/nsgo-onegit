@@ -22,14 +22,13 @@ type submoduleRemoveDialog struct {
 
 // filterSubmodules keeps submodules whose path or URL contains query.
 func filterSubmodules(list []Submodule, query string) []Submodule {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
+	pq := prepareFoldQuery(strings.TrimSpace(query))
+	if pq.lower == "" {
 		return list
 	}
-	ascii := isASCII(query)
 	var kept []Submodule
 	for _, s := range list {
-		if containsFoldPrepared(s.Path, query, ascii) || containsFoldPrepared(s.URL, query, ascii) {
+		if pq.contains(s.Path) || pq.contains(s.URL) {
 			kept = append(kept, s)
 		}
 	}

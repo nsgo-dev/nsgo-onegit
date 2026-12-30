@@ -283,14 +283,13 @@ func (v *View) applyStashDialog(cx *core.Scope) core.Node {
 // filterStashes keeps the stashes whose message contains query, ignoring
 // case. An empty query keeps every stash.
 func filterStashes(stashes []Stash, query string) []Stash {
-	query = strings.ToLower(query)
-	if query == "" {
+	pq := prepareFoldQuery(query)
+	if pq.lower == "" {
 		return stashes
 	}
-	ascii := isASCII(query)
 	var kept []Stash
 	for _, s := range stashes {
-		if containsFoldPrepared(s.Message, query, ascii) {
+		if pq.contains(s.Message) {
 			kept = append(kept, s)
 		}
 	}

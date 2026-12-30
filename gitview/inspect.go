@@ -159,8 +159,32 @@ var (
 	blamePrefixAuthor     = []byte("author ")
 	blamePrefixAuthorMail = []byte("author-mail ")
 	blamePrefixAuthorTime = []byte("author-time ")
-	blameTabLine          = []byte("\n\t")
 )
+
+// indexBlameTabLine finds the index of the '\t' that starts the source line
+// terminating a porcelain blame entry (at byte 0 or immediately after '\n').
+// Scanning for '\t' via bytes.IndexByte avoids false hits on every header '\n'.
+func indexBlameTabLine(b []byte) int {
+	if len(b) == 0 {
+		return -1
+	}
+	if b[0] == '\t' {
+		return 0
+	}
+	off := 1
+	for off < len(b) {
+		idx := bytes.IndexByte(b[off:], '\t')
+		if idx < 0 {
+			return -1
+		}
+		pos := off + idx
+		if b[pos-1] == '\n' {
+			return pos
+		}
+		off = pos + 1
+	}
+	return -1
+}
 
 // Blame attributes each line of file, relative to the worktree at path, to
 // the commit that last changed it. An empty rev blames the worktree's
@@ -192,15 +216,14 @@ func parseBlame(out []byte) []BlameLine {
 		rawTime                    int64
 		date                       time.Time
 	}
-	est := bytes.Count(out, blameTabLine)
-	if len(out) > 0 && out[0] == '\t' {
-		est++
-	}
+	// Estimate line count from porcelain output size instead of doing a full
+	// upfront scan of the buffer.
+	est := max(16, len(out)/320)
 	lines := make([]BlameLine, 0, est)
 	// Pack all source line payloads into a single string to avoid one heap
 	// allocation per line while dropping the much larger porcelain metadata.
 	var textBuf strings.Builder
-	textBuf.Grow(est * 48)
+	textBuf.Grow(est * 40)
 	offsetsPtr := blameOffsetsPool.Get().(*[]int)
 	textOffsets := (*offsetsPtr)[:0]
 	textOffsets = append(textOffsets, 0)
@@ -336,23 +359,16 @@ func parseBlame(out []byte) []BlameLine {
 					AuthorEmail: c.email,
 					Date:        c.date,
 				}
-				var src []byte
-				if len(rem) > 0 && rem[0] == '\t' {
-					rem = rem[1:]
-					if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
-						src, rem = rem[:nl], rem[nl+1:]
-					} else {
-						src, rem = rem, nil
-					}
-				} else if idx := bytes.Index(rem, blameTabLine); idx >= 0 {
-					rem = rem[idx+2:]
-					if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
-						src, rem = rem[:nl], rem[nl+1:]
-					} else {
-						src, rem = rem, nil
-					}
-				} else {
+				tabPos := indexBlameTabLine(rem)
+				if tabPos < 0 {
 					continue
+				}
+				rem = rem[tabPos+1:]
+				var src []byte
+				if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+					src, rem = rem[:nl], rem[nl+1:]
+				} else {
+					src, rem = rem, nil
 				}
 				if len(src) > 0 && src[len(src)-1] == '\r' {
 					src = src[:len(src)-1]
