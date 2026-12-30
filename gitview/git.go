@@ -574,10 +574,11 @@ func (g Git) Refs(path string) (Refs, error) {
 		return Refs{}, nil
 	}
 	est := strings.Count(out, "\n") + 1
+	capEach := max(8, est/3+8)
 	refs := Refs{
-		Branches: make([]Ref, 0, max(8, est/3)),
-		Remotes:  make([]Ref, 0, max(8, est/3)),
-		Tags:     make([]Ref, 0, max(8, est/3)),
+		Branches: make([]Ref, 0, capEach),
+		Remotes:  make([]Ref, 0, capEach),
+		Tags:     make([]Ref, 0, capEach),
 	}
 	for len(out) > 0 {
 		var line string

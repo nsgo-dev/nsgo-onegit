@@ -236,6 +236,21 @@ func newChangeTree(files []FileChange) changeTree {
 				continue
 			}
 		}
+		// Fast path for unsorted file lists: check the immediate parent
+		// directory before walking every ancestor prefix from the top.
+		if lastSlash := strings.LastIndexByte(key, '/'); lastSlash >= len(parent) {
+			dir := key[:lastSlash+1]
+			if dn := t.nodes[dir]; dn != nil {
+				lastDir = dir
+				lastDirID = dn.dirIdx
+				fn := &fileSlab[idx]
+				fn.name = key[lastSlash+1:]
+				fn.file = f
+				t.nodes[key] = fn
+				sc.addChild(dn.dirIdx, key, fn)
+				continue
+			}
+		}
 		pos := len(parent)
 		for {
 			slash := strings.IndexByte(key[pos:], '/')

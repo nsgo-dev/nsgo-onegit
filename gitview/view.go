@@ -1070,15 +1070,27 @@ func computeHeadDescendants(commits []Commit, head string) map[string]bool {
 		return map[string]bool{}
 	}
 	var descendants map[string]bool
+	var isDesc []bool
+	prevDesc := false
+	prevHash := ""
 	for i := len(commits) - 1; i >= 0; i-- {
-		for _, p := range commits[i].Parents {
-			if p == head || (descendants != nil && descendants[p]) {
+		c := &commits[i]
+		matched := false
+		for _, p := range c.Parents {
+			if p == head || (prevDesc && p == prevHash) || (descendants != nil && descendants[p]) {
 				if descendants == nil {
 					descendants = make(map[string]bool, max(16, i+1))
+					isDesc = make([]bool, i+1)
 				}
-				descendants[commits[i].Hash] = true
+				descendants[c.Hash] = true
+				isDesc[i] = true
+				matched = true
 				break
 			}
+		}
+		prevDesc = matched
+		if matched {
+			prevHash = c.Hash
 		}
 	}
 	if descendants == nil {
@@ -1086,7 +1098,7 @@ func computeHeadDescendants(commits []Commit, head string) map[string]bool {
 	}
 	// Verify no out-of-order child was missed; fall back to exact BFS if so.
 	for i := len(commits) - 1; i >= 0; i-- {
-		if descendants[commits[i].Hash] {
+		if i < len(isDesc) && isDesc[i] {
 			continue
 		}
 		for _, p := range commits[i].Parents {
