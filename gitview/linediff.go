@@ -19,12 +19,19 @@ type myersScratch struct {
 	marks   []bool
 	idA     []int32
 	idB     []int32
+	seenInB []bool
+	compA   []int32
+	compB   []int32
+	origA   []int32
+	origB   []int32
+	offA    []int32
 	hashes  []uint64
 	table   []int32
 	linesA  [][]byte
 	linesB  [][]byte
 	norm    [][]byte
 	normBuf []byte
+	lineBuf []byte
 }
 
 var myersScratchPool = sync.Pool{
@@ -57,6 +64,24 @@ func putMyersScratch(sc *myersScratch) {
 	if cap(sc.idB) > maxLines {
 		sc.idB = nil
 	}
+	if cap(sc.seenInB) > maxLines {
+		sc.seenInB = nil
+	}
+	if cap(sc.compA) > maxLines {
+		sc.compA = nil
+	}
+	if cap(sc.compB) > maxLines {
+		sc.compB = nil
+	}
+	if cap(sc.origA) > maxLines {
+		sc.origA = nil
+	}
+	if cap(sc.origB) > maxLines {
+		sc.origB = nil
+	}
+	if cap(sc.offA) > maxLines {
+		sc.offA = nil
+	}
 	if cap(sc.hashes) > maxLines {
 		sc.hashes = nil
 	}
@@ -86,6 +111,11 @@ func putMyersScratch(sc *myersScratch) {
 	} else {
 		sc.normBuf = sc.normBuf[:0]
 	}
+	if cap(sc.lineBuf) > 1<<16 {
+		sc.lineBuf = nil
+	} else {
+		sc.lineBuf = sc.lineBuf[:0]
+	}
 	myersScratchPool.Put(sc)
 }
 
@@ -110,11 +140,40 @@ func appendSplitLines(dst [][]byte, data []byte) [][]byte {
 	return dst
 }
 
+// appendSplitLinesOffsets splits data on '\n' into dst and records each line's
+// starting byte offset within data into offs.
+func appendSplitLinesOffsets(dst [][]byte, offs []int32, data []byte) ([][]byte, []int32) {
+	est := len(data)/48 + 16
+	if cap(dst) < est {
+		dst = slices.Grow(dst[:0], est)
+	} else {
+		dst = dst[:0]
+	}
+	if cap(offs) < est {
+		offs = slices.Grow(offs[:0], est)
+	} else {
+		offs = offs[:0]
+	}
+	pos := 0
+	for {
+		offs = append(offs, int32(pos))
+		if nl := bytes.IndexByte(data[pos:], '\n'); nl >= 0 {
+			dst = append(dst, data[pos:pos+nl])
+			pos += nl + 1
+		} else {
+			dst = append(dst, data[pos:])
+			break
+		}
+	}
+	return dst, offs
+}
+
 // internDiffLines assigns exact int32 equivalence IDs to lines in a and b
 // using stdlib hash/maphash and collision-verified bytes.Equal lookups.
 // Because Myers diff only ever compares a[x] against b[y], lines in b that do
 // not appear in a receive -1 and never match any idA[x] >= 0.
-func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32) {
+// seenInB[id] records whether equivalence class id from a appears in b.
+func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32, seenInB []bool) {
 	n, m := len(a), len(b)
 	if cap(sc.idA) < n {
 		sc.idA = make([]int32, n)
@@ -125,6 +184,12 @@ func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32) {
 		sc.idB = make([]int32, m)
 	} else {
 		sc.idB = sc.idB[:m]
+	}
+	if cap(sc.seenInB) < n {
+		sc.seenInB = make([]bool, n)
+	} else {
+		sc.seenInB = sc.seenInB[:n]
+		clear(sc.seenInB)
 	}
 	if cap(sc.hashes) < n {
 		sc.hashes = make([]uint64, n)
@@ -146,6 +211,7 @@ func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32) {
 	hashes := sc.hashes
 	idA = sc.idA
 	idB = sc.idB
+	seenInB = sc.seenInB
 	seed := diffHashSeed
 
 	for i, line := range a {
@@ -168,7 +234,16 @@ func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32) {
 		}
 	}
 
+	// Delta-aligned fast path: most lines in b match a[j-delta] verbatim,
+	// skipping maphash.Bytes and hash-table probing while remaining exact.
+	delta := 0
 	for j, line := range b {
+		if i := j - delta; uint(i) < uint(n) && bytes.Equal(a[i], line) {
+			id := idA[i]
+			idB[j] = id
+			seenInB[id] = true
+			continue
+		}
 		h := maphash.Bytes(seed, line)
 		slot := h & mask
 		found := int32(-1)
@@ -185,8 +260,208 @@ func internDiffLines(sc *myersScratch, a, b [][]byte) (idA, idB []int32) {
 			slot = (slot + 1) & mask
 		}
 		idB[j] = found
+		if found >= 0 {
+			seenInB[found] = true
+			if j+1 < m && int(found)+1 < n && bytes.Equal(a[found+1], b[j+1]) {
+				delta = j - int(found)
+			}
+		}
 	}
-	return idA, idB
+	return idA, idB, seenInB
+}
+
+// internDiffLinesIgnoreWS assigns exact whitespace-ignored int32 equivalence
+// IDs to lines in a and b. Only lines of a (and lines of b that do not match
+// a[j-delta] verbatim) are whitespace-stripped and hashed.
+func internDiffLinesIgnoreWS(sc *myersScratch, a, b [][]byte) (idA, idB []int32, seenInB []bool) {
+	n, m := len(a), len(b)
+	midBytes := 0
+	for _, l := range a {
+		midBytes += len(l)
+	}
+	if cap(sc.norm) < n {
+		sc.norm = make([][]byte, n)
+	} else {
+		sc.norm = sc.norm[:n]
+	}
+	normA := sc.norm
+	if cap(sc.normBuf) < midBytes {
+		sc.normBuf = make([]byte, midBytes)
+	} else {
+		sc.normBuf = sc.normBuf[:midBytes]
+	}
+	normBuf := sc.normBuf
+	offNorm := 0
+	for i, l := range a {
+		w := stripWhitespaceInto(normBuf[offNorm:], l)
+		normA[i] = normBuf[offNorm : offNorm+w]
+		offNorm += w
+	}
+
+	if cap(sc.idA) < n {
+		sc.idA = make([]int32, n)
+	} else {
+		sc.idA = sc.idA[:n]
+	}
+	if cap(sc.idB) < m {
+		sc.idB = make([]int32, m)
+	} else {
+		sc.idB = sc.idB[:m]
+	}
+	if cap(sc.seenInB) < n {
+		sc.seenInB = make([]bool, n)
+	} else {
+		sc.seenInB = sc.seenInB[:n]
+		clear(sc.seenInB)
+	}
+	if cap(sc.hashes) < n {
+		sc.hashes = make([]uint64, n)
+	} else {
+		sc.hashes = sc.hashes[:n]
+	}
+	tableSize := 16
+	for tableSize < n*2 {
+		tableSize <<= 1
+	}
+	if cap(sc.table) < tableSize {
+		sc.table = make([]int32, tableSize)
+	} else {
+		sc.table = sc.table[:tableSize]
+		clear(sc.table)
+	}
+	mask := uint64(tableSize - 1)
+	table := sc.table
+	hashes := sc.hashes
+	idA = sc.idA
+	idB = sc.idB
+	seenInB = sc.seenInB
+	seed := diffHashSeed
+
+	for i, line := range normA {
+		h := maphash.Bytes(seed, line)
+		hashes[i] = h
+		slot := h & mask
+		for {
+			entry := table[slot]
+			if entry == 0 {
+				table[slot] = int32(i + 1)
+				idA[i] = int32(i)
+				break
+			}
+			idx := int(entry - 1)
+			if hashes[idx] == h && bytes.Equal(normA[idx], line) {
+				idA[i] = int32(idx)
+				break
+			}
+			slot = (slot + 1) & mask
+		}
+	}
+
+	delta := 0
+	for j, line := range b {
+		if i := j - delta; uint(i) < uint(n) && bytes.Equal(a[i], line) {
+			id := idA[i]
+			idB[j] = id
+			seenInB[id] = true
+			continue
+		}
+		if cap(sc.lineBuf) < len(line) {
+			sc.lineBuf = make([]byte, max(len(line), 256))
+		}
+		w := stripWhitespaceInto(sc.lineBuf[:len(line)], line)
+		norm := sc.lineBuf[:w]
+		h := maphash.Bytes(seed, norm)
+		slot := h & mask
+		found := int32(-1)
+		for {
+			entry := table[slot]
+			if entry == 0 {
+				break
+			}
+			idx := int(entry - 1)
+			if hashes[idx] == h && bytes.Equal(normA[idx], norm) {
+				found = int32(idx)
+				break
+			}
+			slot = (slot + 1) & mask
+		}
+		idB[j] = found
+		if found >= 0 {
+			seenInB[found] = true
+			if j+1 < m && int(found)+1 < n && bytes.Equal(a[found+1], b[j+1]) {
+				delta = j - int(found)
+			}
+		}
+	}
+	return idA, idB, seenInB
+}
+
+// equalIgnoreWhitespace reports whether a and b are identical after removing
+// all Unicode whitespace, matching bytes.Equal(stripWhitespace(a), stripWhitespace(b))
+// without allocating.
+func equalIgnoreWhitespace(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	ia, ib := 0, 0
+	na, nb := len(a), len(b)
+	for {
+		for ia < na {
+			c := a[ia]
+			if c > ' ' && c < utf8.RuneSelf {
+				break
+			}
+			if c == ' ' || (c >= '\t' && c <= '\r') {
+				ia++
+				continue
+			}
+			if c >= utf8.RuneSelf {
+				r, sz := utf8.DecodeRune(a[ia:])
+				if unicode.IsSpace(r) {
+					ia += sz
+					continue
+				}
+			}
+			break
+		}
+		for ib < nb {
+			c := b[ib]
+			if c > ' ' && c < utf8.RuneSelf {
+				break
+			}
+			if c == ' ' || (c >= '\t' && c <= '\r') {
+				ib++
+				continue
+			}
+			if c >= utf8.RuneSelf {
+				r, sz := utf8.DecodeRune(b[ib:])
+				if unicode.IsSpace(r) {
+					ib += sz
+					continue
+				}
+			}
+			break
+		}
+		if ia == na || ib == nb {
+			return ia == na && ib == nb
+		}
+		ca, cb := a[ia], b[ib]
+		if ca < utf8.RuneSelf && cb < utf8.RuneSelf {
+			if ca != cb {
+				return false
+			}
+			ia++
+			ib++
+			continue
+		}
+		ra, sa := utf8.DecodeRune(a[ia:])
+		rb, sb := utf8.DecodeRune(b[ib:])
+		if ra != rb {
+			return false
+		}
+		ia += sa
+		ib += sb
+	}
 }
 
 // ignoreWhitespaceBefore aligns lines of before that match after when
@@ -235,57 +510,56 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 	sc.linesB = appendSplitLines(sc.linesB, midAfter)
 	midA := sc.linesA
 	midB := sc.linesB
-	// Trim any remaining equal boundary lines (e.g., when a single line had no leading '\n').
+	// Trim leading and trailing lines that are equal or whitespace-equal
+	// without allocating normalized buffers for them.
+	changed := false
 	leadEq := 0
-	for leadEq < len(midA) && leadEq < len(midB) && bytes.Equal(midA[leadEq], midB[leadEq]) {
-		leadEq++
+	for leadEq < len(midA) && leadEq < len(midB) {
+		if bytes.Equal(midA[leadEq], midB[leadEq]) {
+			leadEq++
+			continue
+		}
+		if equalIgnoreWhitespace(midA[leadEq], midB[leadEq]) {
+			midA[leadEq] = midB[leadEq]
+			changed = true
+			leadEq++
+			continue
+		}
+		break
 	}
 	tailEq := 0
-	for tailEq < len(midA)-leadEq && tailEq < len(midB)-leadEq &&
-		bytes.Equal(midA[len(midA)-1-tailEq], midB[len(midB)-1-tailEq]) {
-		tailEq++
+	for tailEq < len(midA)-leadEq && tailEq < len(midB)-leadEq {
+		ia := len(midA) - 1 - tailEq
+		ib := len(midB) - 1 - tailEq
+		if bytes.Equal(midA[ia], midB[ib]) {
+			tailEq++
+			continue
+		}
+		if equalIgnoreWhitespace(midA[ia], midB[ib]) {
+			midA[ia] = midB[ib]
+			changed = true
+			tailEq++
+			continue
+		}
+		break
 	}
 	workA := midA[leadEq : len(midA)-tailEq]
 	workB := midB[leadEq : len(midB)-tailEq]
-	if len(workA) == 0 || len(workB) == 0 {
-		return before
-	}
-	// Strip whitespace into a single pooled buffer without per-token append calls.
-	midBytes := 0
-	for _, l := range workA {
-		midBytes += len(l)
-	}
-	for _, l := range workB {
-		midBytes += len(l)
-	}
-	totalNorm := len(workA) + len(workB)
-	if cap(sc.norm) < totalNorm {
-		sc.norm = make([][]byte, totalNorm)
-	} else {
-		sc.norm = sc.norm[:totalNorm]
-	}
-	normA, normB := sc.norm[:len(workA)], sc.norm[len(workA):]
-	if cap(sc.normBuf) < midBytes {
-		sc.normBuf = make([]byte, midBytes)
-	} else {
-		sc.normBuf = sc.normBuf[:midBytes]
-	}
-	normBuf := sc.normBuf
-	offNorm := 0
-	for i, l := range workA {
-		w := stripWhitespaceInto(normBuf[offNorm:], l)
-		normA[i] = normBuf[offNorm : offNorm+w]
-		offNorm += w
-	}
-	for i, l := range workB {
-		w := stripWhitespaceInto(normBuf[offNorm:], l)
-		normB[i] = normBuf[offNorm : offNorm+w]
-		offNorm += w
-	}
-	atA, atB := 0, 0
-	changed := false
-	for _, h := range lineHunksWithScratch(sc, normA, normB) {
-		for atA < h.OldStart && atB < h.NewStart {
+	if len(workA) > 0 && len(workB) > 0 {
+		idA, idB, seenInB := internDiffLinesIgnoreWS(sc, workA, workB)
+		atA, atB := 0, 0
+		for _, h := range lineHunksFromIDs(sc, idA, idB, seenInB, 0) {
+			for atA < h.OldStart && atB < h.NewStart {
+				if !bytes.Equal(workA[atA], workB[atB]) {
+					workA[atA] = workB[atB]
+					changed = true
+				}
+				atA++
+				atB++
+			}
+			atA, atB = h.OldEnd, h.NewEnd
+		}
+		for atA < len(workA) && atB < len(workB) {
 			if !bytes.Equal(workA[atA], workB[atB]) {
 				workA[atA] = workB[atB]
 				changed = true
@@ -293,15 +567,6 @@ func ignoreWhitespaceBefore(before, after []byte) []byte {
 			atA++
 			atB++
 		}
-		atA, atB = h.OldEnd, h.NewEnd
-	}
-	for atA < len(workA) && atB < len(workB) {
-		if !bytes.Equal(workA[atA], workB[atB]) {
-			workA[atA] = workB[atB]
-			changed = true
-		}
-		atA++
-		atB++
 	}
 	if !changed {
 		return before
@@ -513,6 +778,10 @@ func editDistanceWithScratch(sc *myersScratch, a, b [][]byte) int {
 	if n == 0 || m == 0 {
 		return n + m
 	}
+	if n >= 16 && m >= 16 {
+		idA, idB, seenInB := internDiffLines(sc, a, b)
+		return editDistanceFromIDs(sc, idA, idB, seenInB)
+	}
 	maxD := n + m
 	off := min(maxD+1, 64)
 	need := 2*off + 1
@@ -523,34 +792,6 @@ func editDistanceWithScratch(sc *myersScratch, a, b [][]byte) int {
 		clear(sc.v)
 	}
 	v := sc.v
-	if n >= 16 && m >= 16 {
-		idA, idB := internDiffLines(sc, a, b)
-		for d := 0; d <= maxD; d++ {
-			if d+1 >= off {
-				newOff := min(maxD+1, off*2)
-				v = ensureMyersV32(v, off, newOff, d)
-				sc.v = v
-				off = newOff
-			}
-			for k := -d; k <= d; k += 2 {
-				var x int
-				if k == -d || k != d && v[off+k-1] < v[off+k+1] {
-					x = int(v[off+k+1])
-				} else {
-					x = int(v[off+k-1]) + 1
-				}
-				y := x - k
-				for uint(x) < uint(len(idA)) && uint(y) < uint(len(idB)) && idA[x] == idB[y] {
-					x, y = x+1, y+1
-				}
-				v[off+k] = int32(x)
-				if x >= n && y >= m {
-					return d
-				}
-			}
-		}
-		return maxD
-	}
 	for d := 0; d <= maxD; d++ {
 		if d+1 >= off {
 			newOff := min(maxD+1, off*2)
@@ -576,6 +817,86 @@ func editDistanceWithScratch(sc *myersScratch, a, b [][]byte) int {
 		}
 	}
 	return maxD
+}
+
+// editDistanceFromIDs computes the exact shortest edit distance between idA and
+// idB after eliminating lines that never appear on the opposite side (which
+// cannot belong to any common subsequence) and trimming common ends.
+func editDistanceFromIDs(sc *myersScratch, idA, idB []int32, seenInB []bool) int {
+	n, m := len(idA), len(idB)
+	compA := sc.compA[:0]
+	if cap(compA) < n {
+		compA = make([]int32, 0, n)
+	}
+	for _, id := range idA {
+		if seenInB[id] {
+			compA = append(compA, id)
+		}
+	}
+	sc.compA = compA
+
+	compB := sc.compB[:0]
+	if cap(compB) < m {
+		compB = make([]int32, 0, m)
+	}
+	for _, id := range idB {
+		if id >= 0 {
+			compB = append(compB, id)
+		}
+	}
+	sc.compB = compB
+
+	dropped := (n - len(compA)) + (m - len(compB))
+	p := 0
+	for p < len(compA) && p < len(compB) && compA[p] == compB[p] {
+		p++
+	}
+	compA, compB = compA[p:], compB[p:]
+	s := 0
+	for s < len(compA) && s < len(compB) && compA[len(compA)-1-s] == compB[len(compB)-1-s] {
+		s++
+	}
+	coreA := compA[:len(compA)-s]
+	coreB := compB[:len(compB)-s]
+	cn, cm := len(coreA), len(coreB)
+	if cn == 0 || cm == 0 {
+		return dropped + cn + cm
+	}
+	maxD := cn + cm
+	off := min(maxD+1, 64)
+	need := 2*off + 1
+	if cap(sc.v) < need {
+		sc.v = make([]int32, need)
+	} else {
+		sc.v = sc.v[:need]
+		clear(sc.v)
+	}
+	v := sc.v
+	for d := 0; d <= maxD; d++ {
+		if d+1 >= off {
+			newOff := min(maxD+1, off*2)
+			v = ensureMyersV32(v, off, newOff, d)
+			sc.v = v
+			off = newOff
+		}
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || k != d && v[off+k-1] < v[off+k+1] {
+				x = int(v[off+k+1])
+			} else {
+				x = int(v[off+k-1]) + 1
+			}
+			y := x - k
+			for uint(x) < uint(len(coreA)) && uint(y) < uint(len(coreB)) && coreA[x] == coreB[y] {
+				x, y = x+1, y+1
+			}
+			v[off+k] = int32(x)
+			if x >= cn && y >= cm {
+				return dropped + d
+			}
+		}
+	}
+	return dropped + maxD
 }
 
 // lineHunk is a run of changed lines: lines OldStart to OldEnd of the old
@@ -615,6 +936,10 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 	if n == 0 || m == 0 {
 		return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
 	}
+	if n >= 16 && m >= 16 {
+		idA, idB, seenInB := internDiffLines(sc, a, b)
+		return lineHunksFromIDs(sc, idA, idB, seenInB, prefix)
+	}
 	maxD := min(n+m, maxEditLines)
 	off := min(maxD+1, 64)
 	needV := 2*off + 1
@@ -636,85 +961,42 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 	}
 	trace := sc.trace
 	d := 0
-	if n >= 16 && m >= 16 {
-		idA, idB := internDiffLines(sc, a, b)
-	searchID:
-		for ; d <= n+m; d++ {
-			if d > maxEditLines {
-				sc.trace = trace
-				return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
-			}
-			if d+1 >= off {
-				newOff := min(maxD+1, off*2)
-				v = ensureMyersV32(v, off, newOff, d)
-				sc.v = v
-				off = newOff
-			}
-			if d > 0 {
-				base := len(trace)
-				trace = slices.Grow(trace, d)[:base+d]
-				dst := trace[base : base+d]
-				idx := 0
-				for k := -(d - 1); k <= d-1; k += 2 {
-					dst[idx] = v[off+k]
-					idx++
-				}
-			}
-			for k := -d; k <= d; k += 2 {
-				var x int
-				if k == -d || k != d && v[off+k-1] < v[off+k+1] {
-					x = int(v[off+k+1])
-				} else {
-					x = int(v[off+k-1]) + 1
-				}
-				y := x - k
-				for uint(x) < uint(len(idA)) && uint(y) < uint(len(idB)) && idA[x] == idB[y] {
-					x, y = x+1, y+1
-				}
-				v[off+k] = int32(x)
-				if x >= n && y >= m {
-					break searchID
-				}
+searchBytes:
+	for ; d <= n+m; d++ {
+		if d > maxEditLines {
+			sc.trace = trace
+			return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
+		}
+		if d+1 >= off {
+			newOff := min(maxD+1, off*2)
+			v = ensureMyersV32(v, off, newOff, d)
+			sc.v = v
+			off = newOff
+		}
+		if d > 0 {
+			base := len(trace)
+			trace = slices.Grow(trace, d)[:base+d]
+			dst := trace[base : base+d]
+			idx := 0
+			for k := -(d - 1); k <= d-1; k += 2 {
+				dst[idx] = v[off+k]
+				idx++
 			}
 		}
-	} else {
-	searchBytes:
-		for ; d <= n+m; d++ {
-			if d > maxEditLines {
-				sc.trace = trace
-				return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || k != d && v[off+k-1] < v[off+k+1] {
+				x = int(v[off+k+1])
+			} else {
+				x = int(v[off+k-1]) + 1
 			}
-			if d+1 >= off {
-				newOff := min(maxD+1, off*2)
-				v = ensureMyersV32(v, off, newOff, d)
-				sc.v = v
-				off = newOff
+			y := x - k
+			for x < n && y < m && bytes.Equal(a[x], b[y]) {
+				x, y = x+1, y+1
 			}
-			if d > 0 {
-				base := len(trace)
-				trace = slices.Grow(trace, d)[:base+d]
-				dst := trace[base : base+d]
-				idx := 0
-				for k := -(d - 1); k <= d-1; k += 2 {
-					dst[idx] = v[off+k]
-					idx++
-				}
-			}
-			for k := -d; k <= d; k += 2 {
-				var x int
-				if k == -d || k != d && v[off+k-1] < v[off+k+1] {
-					x = int(v[off+k+1])
-				} else {
-					x = int(v[off+k-1]) + 1
-				}
-				y := x - k
-				for x < n && y < m && bytes.Equal(a[x], b[y]) {
-					x, y = x+1, y+1
-				}
-				v[off+k] = int32(x)
-				if x >= n && y >= m {
-					break searchBytes
-				}
+			v[off+k] = int32(x)
+			if x >= n && y >= m {
+				break searchBytes
 			}
 		}
 	}
@@ -727,6 +1009,7 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 		clear(sc.marks)
 	}
 	deleted, added := sc.marks[:n], sc.marks[n:]
+	editD := d
 	x, y := n, m
 	for ; d > 0; d-- {
 		prev := trace[(d-1)*d/2 : d*(d+1)/2]
@@ -759,7 +1042,184 @@ func lineHunksWithScratch(sc *myersScratch, a, b [][]byte) []lineHunk {
 		}
 		x, y = px, py
 	}
-	hunks := make([]lineHunk, 0, min(max(d/2, 4), 128))
+	return buildLineHunks(deleted, added, prefix, editD)
+}
+
+// lineHunksFromIDs computes exact shortest-edit line hunks for interned line
+// IDs. Lines that never appear on the opposite side cannot participate in any
+// common subsequence and are marked changed upfront, shrinking Myers to only
+// the remaining ambiguous core.
+func lineHunksFromIDs(sc *myersScratch, idA, idB []int32, seenInB []bool, prefix int) []lineHunk {
+	n, m := len(idA), len(idB)
+	if cap(sc.marks) < n+m {
+		sc.marks = make([]bool, n+m)
+	} else {
+		sc.marks = sc.marks[:n+m]
+		clear(sc.marks)
+	}
+	deleted, added := sc.marks[:n], sc.marks[n:]
+
+	compA, origA := sc.compA[:0], sc.origA[:0]
+	if cap(compA) < n {
+		compA = make([]int32, 0, n)
+	}
+	if cap(origA) < n {
+		origA = make([]int32, 0, n)
+	}
+	for i, id := range idA {
+		if seenInB[id] {
+			compA = append(compA, id)
+			origA = append(origA, int32(i))
+		} else {
+			deleted[i] = true
+		}
+	}
+	sc.compA, sc.origA = compA, origA
+
+	compB, origB := sc.compB[:0], sc.origB[:0]
+	if cap(compB) < m {
+		compB = make([]int32, 0, m)
+	}
+	if cap(origB) < m {
+		origB = make([]int32, 0, m)
+	}
+	for j, id := range idB {
+		if id >= 0 {
+			compB = append(compB, id)
+			origB = append(origB, int32(j))
+		} else {
+			added[j] = true
+		}
+	}
+	sc.compB, sc.origB = compB, origB
+
+	dropped := (n - len(compA)) + (m - len(compB))
+	p := 0
+	for p < len(compA) && p < len(compB) && compA[p] == compB[p] {
+		p++
+	}
+	s := 0
+	remA, remB := len(compA)-p, len(compB)-p
+	for s < remA && s < remB && compA[len(compA)-1-s] == compB[len(compB)-1-s] {
+		s++
+	}
+	coreA := compA[p : len(compA)-s]
+	coreB := compB[p : len(compB)-s]
+	coreOrigA := origA[p : len(origA)-s]
+	coreOrigB := origB[p : len(origB)-s]
+	cn, cm := len(coreA), len(coreB)
+
+	editD := dropped
+	if cn == 0 {
+		for _, idx := range coreOrigB {
+			added[idx] = true
+		}
+		editD += cm
+	} else if cm == 0 {
+		for _, idx := range coreOrigA {
+			deleted[idx] = true
+		}
+		editD += cn
+	} else {
+		maxD := min(cn+cm, maxEditLines)
+		off := min(maxD+1, 64)
+		needV := 2*off + 1
+		if cap(sc.v) < needV {
+			sc.v = make([]int32, needV)
+		} else {
+			sc.v = sc.v[:needV]
+			clear(sc.v)
+		}
+		v := sc.v
+		initD := min(maxD+1, 64)
+		initTrace := initD * (initD + 1) / 2
+		if cap(sc.trace) < initTrace {
+			sc.trace = make([]int32, 0, initTrace)
+		} else {
+			sc.trace = sc.trace[:0]
+		}
+		trace := sc.trace
+		d := 0
+	searchCore:
+		for ; d <= cn+cm; d++ {
+			if d > maxEditLines {
+				sc.trace = trace
+				return []lineHunk{{OldStart: prefix, OldEnd: prefix + n, NewStart: prefix, NewEnd: prefix + m}}
+			}
+			if d+1 >= off {
+				newOff := min(maxD+1, off*2)
+				v = ensureMyersV32(v, off, newOff, d)
+				sc.v = v
+				off = newOff
+			}
+			if d > 0 {
+				base := len(trace)
+				trace = slices.Grow(trace, d)[:base+d]
+				dst := trace[base : base+d]
+				idx := 0
+				for k := -(d - 1); k <= d-1; k += 2 {
+					dst[idx] = v[off+k]
+					idx++
+				}
+			}
+			for k := -d; k <= d; k += 2 {
+				var x int
+				if k == -d || k != d && v[off+k-1] < v[off+k+1] {
+					x = int(v[off+k+1])
+				} else {
+					x = int(v[off+k-1]) + 1
+				}
+				y := x - k
+				for uint(x) < uint(len(coreA)) && uint(y) < uint(len(coreB)) && coreA[x] == coreB[y] {
+					x, y = x+1, y+1
+				}
+				v[off+k] = int32(x)
+				if x >= cn && y >= cm {
+					break searchCore
+				}
+			}
+		}
+		sc.trace = trace
+		editD += d
+		x, y := cn, cm
+		for ; d > 0; d-- {
+			prev := trace[(d-1)*d/2 : d*(d+1)/2]
+			k := x - y
+			var pk, px int
+			if k == -d {
+				pk = k + 1
+				px = int(prev[0])
+			} else if k == d {
+				pk = k - 1
+				px = int(prev[d-1])
+			} else {
+				leftIdx := (k + d - 2) / 2
+				if prev[leftIdx] < prev[leftIdx+1] {
+					pk = k + 1
+					px = int(prev[leftIdx+1])
+				} else {
+					pk = k - 1
+					px = int(prev[leftIdx])
+				}
+			}
+			py := px - pk
+			for x > px && y > py {
+				x, y = x-1, y-1
+			}
+			if x == px {
+				added[coreOrigB[py]] = true
+			} else {
+				deleted[coreOrigA[px]] = true
+			}
+			x, y = px, py
+		}
+	}
+	return buildLineHunks(deleted, added, prefix, editD)
+}
+
+func buildLineHunks(deleted, added []bool, prefix, editD int) []lineHunk {
+	n, m := len(deleted), len(added)
+	hunks := make([]lineHunk, 0, min(max(editD/2, 4), 256))
 	i, j := 0, 0
 	for i < n || j < m {
 		if i < n && j < m && !deleted[i] && !added[j] {

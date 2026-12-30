@@ -215,6 +215,7 @@ func parseBlame(out []byte) []BlameLine {
 		complete                   bool
 		rawTime                    int64
 		date                       time.Time
+		template                   BlameLine
 	}
 	// Estimate line count from porcelain output size instead of doing a full
 	// upfront scan of the buffer.
@@ -235,6 +236,10 @@ func parseBlame(out []byte) []BlameLine {
 	}()
 	commits := make(map[string]int, min(est, 64))
 	commitSlab := make([]cachedCommit, 0, min(est, 64))
+	// Direct-mapped stack cache for 40-char SHA-1 headers (idx+1; 0 = empty),
+	// verified with exact stringEqualBytes before hitting, avoiding repeated
+	// map lookups when commits recur across lines.
+	var hashCache [256]int32
 	seenAuthors := make(map[string]string, 16)
 	seenEmails := make(map[string]string, 16)
 	var current BlameLine
@@ -260,8 +265,15 @@ func parseBlame(out []byte) []BlameLine {
 			lines = append(lines, current)
 			if curIdx >= 0 {
 				c := &commitSlab[curIdx]
-				if c.hasAuthor && c.hasEmail && c.hasDate {
+				if !c.complete && c.hasAuthor && c.hasEmail && c.hasDate {
 					c.complete = true
+					c.template = BlameLine{
+						Hash:        c.hash,
+						Short:       c.short,
+						Author:      c.author,
+						AuthorEmail: c.email,
+						Date:        c.date,
+					}
 				}
 			}
 			continue
@@ -328,13 +340,18 @@ func parseBlame(out []byte) []BlameLine {
 		if curIdx >= 0 && len(line) >= len(commitSlab[curIdx].hash)+6 && line[len(commitSlab[curIdx].hash)] == ' ' && stringEqualBytes(commitSlab[curIdx].hash, line[:len(commitSlab[curIdx].hash)]) {
 			foundIdx = curIdx
 		} else if len(line) >= 46 && line[40] == ' ' {
-			if idx, ok := commits[string(line[:40])]; ok {
+			slot := uint8(line[37]*31 + line[38]*17 + line[39])
+			if ci := hashCache[slot] - 1; ci >= 0 && stringEqualBytes(commitSlab[ci].hash, line[:40]) {
+				foundIdx = int(ci)
+			} else if idx, ok := commits[string(line[:40])]; ok {
 				foundIdx = idx
+				hashCache[slot] = int32(idx + 1)
 			} else if hashBytes, ok := blameHeaderHash(line); ok {
 				h := string(hashBytes)
 				foundIdx = len(commitSlab)
 				commitSlab = append(commitSlab, cachedCommit{hash: h, short: shortHash(h)})
 				commits[h] = foundIdx
+				hashCache[slot] = int32(foundIdx + 1)
 			}
 		} else if hashBytes, ok := blameHeaderHash(line); ok {
 			if idx, exists := commits[string(hashBytes)]; exists {
@@ -352,13 +369,7 @@ func parseBlame(out []byte) []BlameLine {
 			if c.complete {
 				// Fast path: metadata for this commit is already cached, so
 				// skip directly to the '\t' source line terminating this block.
-				current = BlameLine{
-					Hash:        c.hash,
-					Short:       c.short,
-					Author:      c.author,
-					AuthorEmail: c.email,
-					Date:        c.date,
-				}
+				current = c.template
 				tabPos := indexBlameTabLine(rem)
 				if tabPos < 0 {
 					continue
@@ -375,7 +386,7 @@ func parseBlame(out []byte) []BlameLine {
 				}
 				textBuf.Write(src)
 				textOffsets = append(textOffsets, textBuf.Len())
-				lines = append(lines, current)
+				lines = append(lines, c.template)
 				continue
 			}
 			current = BlameLine{Hash: c.hash, Short: c.short}

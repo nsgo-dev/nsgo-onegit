@@ -80,9 +80,11 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 	sc := getMyersScratch()
 	defer putMyersScratch(sc)
 
-	sc.linesA = appendSplitLines(sc.linesA, midOld[:suffixStartOld])
+	midOldSlice := midOld[:suffixStartOld]
+	sc.linesA, sc.offA = appendSplitLinesOffsets(sc.linesA, sc.offA, midOldSlice)
 	sc.linesB = appendSplitLines(sc.linesB, midNew[:suffixStartNew])
 	a := sc.linesA
+	offA := sc.offA
 	b := sc.linesB
 	out := make([]byte, 0, max(len(old), len(new)))
 	first := true
@@ -97,11 +99,21 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 		first = false
 		out = append(out, line...)
 	}
+	appendOldRange := func(from, to int) {
+		if from >= to {
+			return
+		}
+		if !first {
+			out = append(out, '\n')
+		}
+		first = false
+		start := int(offA[from])
+		end := int(offA[to-1]) + len(a[to-1])
+		out = append(out, midOldSlice[start:end]...)
+	}
 	at := 0
 	for _, h := range lineHunksWithScratch(sc, a, b) {
-		for i := at; i < h.OldStart; i++ {
-			appendLine(a[i])
-		}
+		appendOldRange(at, h.OldStart)
 		for i := h.OldStart; i < h.OldEnd; i++ {
 			if !take(sideOld, prefixLines+i) {
 				appendLine(a[i])
@@ -114,9 +126,7 @@ func pickLines(old, new []byte, take func(side diffSide, line int) bool) []byte 
 		}
 		at = h.OldEnd
 	}
-	for i := at; i < len(a); i++ {
-		appendLine(a[i])
-	}
+	appendOldRange(at, len(a))
 	if suffixStartOld < len(midOld) {
 		if first {
 			out = append(out, midOld[suffixStartOld+1:]...)

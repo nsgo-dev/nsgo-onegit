@@ -1696,3 +1696,161 @@ func TestIndexBlameTabLineEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestEqualIgnoreWhitespaceParity(t *testing.T) {
+	samples := []string{
+		"",
+		"   \t\r\n\v\f",
+		"abc",
+		" a b c ",
+		"\ta\t\tb\r\nc",
+		"\u00a0foo\u3000bar\t=\t1",
+		"foo bar = 1",
+		"foobar=1",
+		"中文 测试",
+		"中文\u3000测试",
+		"a\xffb",
+		" a \xff b ",
+		"a\ufffdb",
+		"different",
+	}
+	for _, a := range samples {
+		sa := stripWhitespace([]byte(a))
+		for _, b := range samples {
+			sb := stripWhitespace([]byte(b))
+			want := bytes.Equal(sa, sb)
+			got := equalIgnoreWhitespace([]byte(a), []byte(b))
+			if got != want {
+				t.Errorf("equalIgnoreWhitespace(%q, %q) = %v, want %v", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestIgnoreWhitespaceBeforeEdgeCases(t *testing.T) {
+	refIgnoreWS := func(before, after []byte) []byte {
+		a := bytes.Split(before, []byte("\n"))
+		b := bytes.Split(after, []byte("\n"))
+		na := make([][]byte, len(a))
+		nb := make([][]byte, len(b))
+		for i := range a {
+			na[i] = stripWhitespace(a[i])
+		}
+		for i := range b {
+			nb[i] = stripWhitespace(b[i])
+		}
+		atA, atB := 0, 0
+		for _, h := range lineHunks(na, nb) {
+			for atA < h.OldStart && atB < h.NewStart {
+				if !bytes.Equal(a[atA], b[atB]) {
+					a[atA] = b[atB]
+				}
+				atA++
+				atB++
+			}
+			atA, atB = h.OldEnd, h.NewEnd
+		}
+		for atA < len(a) && atB < len(b) {
+			if !bytes.Equal(a[atA], b[atB]) {
+				a[atA] = b[atB]
+			}
+			atA++
+			atB++
+		}
+		return bytes.Join(a, []byte("\n"))
+	}
+
+	// Leading/trailing whitespace-only diffs, shifted blocks, and duplicate braces.
+	cases := [][2]string{
+		{"  lead\nmid\n  tail", "lead\nmid\ntail  "},
+		{"  lead\nold1\n}\n}\n  tail", "lead\nnew1\nnew2\n}\n}\ntail  "},
+		{"a\nb\nc\n", "a\nb\nc\n"},
+		{"  a  \n  b  \n", "a\nb\n"},
+	}
+	for i, tc := range cases {
+		got := ignoreWhitespaceBefore([]byte(tc[0]), []byte(tc[1]))
+		want := refIgnoreWS([]byte(tc[0]), []byte(tc[1]))
+		if !bytes.Equal(got, want) {
+			t.Errorf("case %d: got %q, want %q", i, got, want)
+		}
+	}
+	before, after := makeBenchTextPair(600)
+	got := ignoreWhitespaceBefore(before, after)
+	want := refIgnoreWS(before, after)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("makeBenchTextPair(600) mismatch: len got=%d want=%d", len(got), len(want))
+	}
+}
+
+func TestParseBlameHashCacheCollision(t *testing.T) {
+	// Two distinct 40-char SHAs sharing identical trailing bytes to collide in hashCache.
+	h1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa123"
+	h2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb123"
+	raw := h1 + " 1 1 1\n" +
+		"author Alice\n" +
+		"author-mail <alice@example.com>\n" +
+		"author-time 1700000000\n" +
+		"filename a.go\n" +
+		"\tline one\n" +
+		h2 + " 2 2 1\n" +
+		"author Bob\n" +
+		"author-mail <bob@example.com>\n" +
+		"author-time 1700000100\n" +
+		"filename a.go\n" +
+		"\tline two\n" +
+		h1 + " 3 3 1\n" +
+		"\tline three\n" +
+		h2 + " 4 4 1\n" +
+		"\tline four\n"
+	lines := parseBlame([]byte(raw))
+	if len(lines) != 4 {
+		t.Fatalf("len=%d", len(lines))
+	}
+	wantHashes := []string{h1, h2, h1, h2}
+	wantAuthors := []string{"Alice", "Bob", "Alice", "Bob"}
+	for i := range lines {
+		if lines[i].Hash != wantHashes[i] || lines[i].Author != wantAuthors[i] {
+			t.Errorf("line %d = %+v, want hash=%s author=%s", i, lines[i], wantHashes[i], wantAuthors[i])
+		}
+	}
+}
+
+func TestLineHunksAndStatsUnmatchedParity(t *testing.T) {
+	// Exercise unmatched-line elimination, common prefix/suffix compaction,
+	// and exact edit distance reconstruction.
+	cases := [][2]string{
+		{"u1\nu2\nkeep1\nkeep2\nu3\nkeep3\nu4", "v1\nkeep1\nv2\nv3\nkeep2\nkeep3\nv4"},
+		{"a\nb\nc", "x\ny\nz"},
+		{"a\nb\nc", "a\nb\nc"},
+		{"x\na\nb\ny", "a\nb"},
+		{"a\nb", "x\na\nb\ny"},
+		{"", "a\nb"},
+		{"a\nb", ""},
+	}
+	for ci, tc := range cases {
+		a := bytes.Split([]byte(tc[0]), []byte("\n"))
+		b := bytes.Split([]byte(tc[1]), []byte("\n"))
+		hunks := lineHunks(a, b)
+		// Reconstruct b from a using hunks and verify exact match and minimal edit count.
+		var out [][]byte
+		at := 0
+		added, deleted := 0, 0
+		for _, h := range hunks {
+			out = append(out, a[at:h.OldStart]...)
+			out = append(out, b[h.NewStart:h.NewEnd]...)
+			deleted += h.OldEnd - h.OldStart
+			added += h.NewEnd - h.NewStart
+			at = h.OldEnd
+		}
+		out = append(out, a[at:]...)
+		if !bytes.Equal(bytes.Join(out, []byte("\n")), []byte(tc[1])) {
+			t.Errorf("case %d: hunk reconstruction mismatch", ci)
+		}
+		gotAdd, gotDel := lineStats([]byte(tc[0]), []byte(tc[1]))
+		if tc[0] != "" && tc[1] != "" {
+			if gotAdd != added || gotDel != deleted {
+				t.Errorf("case %d: lineStats=(%d,%d) hunks=(%d,%d)", ci, gotAdd, gotDel, added, deleted)
+			}
+		}
+	}
+}
