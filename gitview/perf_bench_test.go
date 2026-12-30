@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo/base/diff"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1615,6 +1616,83 @@ func BenchmarkSpaceTabs(b *testing.B) {
 			if spaceTabs(l) == "" {
 				b.Fatal("empty")
 			}
+		}
+	}
+}
+
+func TestUnicodeToLowerASCIIInvariant(t *testing.T) {
+	// Verify that among all non-ASCII runes, unicode.ToLower only ever maps
+	// to ASCII 'i' (U+0130) or 'k' (U+212A), which prepareFoldQuery relies on.
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		lo := unicode.ToLower(r)
+		if lo < 0x80 && lo != 'i' && lo != 'k' {
+			t.Fatalf("unexpected non-ASCII rune U+%04X lowercasing to ASCII %q", r, lo)
+		}
+	}
+
+	queries := []string{
+		"",
+		"branch-1",
+		"zzznomatchtoken999",
+		"refactor handler",
+		"akb",
+		"abk",
+		"bka",
+		"aib",
+		"ik",
+		"i k",
+		"k",
+		"i",
+		"foo",
+		"日本語",
+	}
+	haystacks := []string{
+		"",
+		"a",
+		"feature/branch-12",
+		"feat(pkg0): refactor handler for speed",
+		"FEAT(PKG0): REFACTOR HANDLER",
+		"a\u212ab", // Kelvin sign -> 'k'
+		"ab\u212a",
+		"b\u212aa",
+		"A\u0130B", // Turkish dotted I -> 'i'
+		"\u0130\u212a",
+		"\u0130 \u212a",
+		"prefix \u212a suffix",
+		"中文FOO测试",
+		"中文日本語测试",
+		"short",
+		"UPPERCASE-BRANCH-1-TAIL",
+	}
+	for _, q := range queries {
+		pq := prepareFoldQuery(strings.ToLower(q))
+		for _, s := range haystacks {
+			want := strings.Contains(strings.ToLower(s), strings.ToLower(q))
+			got := pq.contains(s)
+			if got != want {
+				t.Errorf("prepareFoldQuery(%q).contains(%q) = %v, want %v", q, s, got, want)
+			}
+		}
+	}
+}
+
+func TestIndexBlameTabLineEdgeCases(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{"", -1},
+		{"\tline0\n", 0},
+		{"header\twith\ttab\nno tab line\n", -1},
+		{"header\twith\ttab\n\tsource\n", 16},
+		{"a\nb\n\t", 4},
+		{"no newline or tab", -1},
+		{"abc\tdef", -1},
+	}
+	for _, tc := range cases {
+		got := indexBlameTabLine([]byte(tc.in))
+		if got != tc.want {
+			t.Errorf("indexBlameTabLine(%q) = %d, want %d", tc.in, got, tc.want)
 		}
 	}
 }

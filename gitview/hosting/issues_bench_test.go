@@ -159,3 +159,42 @@ func TestFindLinksFastPathMatchesRegexp(t *testing.T) {
 		}
 	}
 }
+
+func TestRequiredRegexLiteralParity(t *testing.T) {
+	rules := []IssueRule{
+		{Pattern: `\b(PROJ-\d+)\b`, URLTemplate: "https://jira.example.com/browse/$1"},
+		{Pattern: `(?i)\b(ticket-\d+)\b`, URLTemplate: "https://jira.example.com/browse/$1"},
+		{Pattern: `\b(FOO|BAR)-(\d+)\b`, URLTemplate: "https://jira.example.com/browse/$1-$2"},
+		{Pattern: `(?:GH-)?#(\d+)\b`, URLTemplate: "https://github.com/org/repo/issues/$1"},
+		{Pattern: `((?:ABC)+)-(\d+)`, URLTemplate: "https://jira.example.com/browse/$1-$2"},
+	}
+	compiled := make([]*regexp.Regexp, len(rules))
+	for i, r := range rules {
+		compiled[i] = regexp.MustCompile(r.Pattern)
+	}
+	inputs := []string{
+		"",
+		"plain commit without issue ids",
+		"Fixes PROJ-123 and TICKET-456",
+		"See BAR-99, FOO-1, GH-#77, #88, ABCABC-5",
+		"lowercase proj-123 should not match case-sensitive PROJ",
+		"partial PROJ- and ABC- without digits",
+	}
+	for _, text := range inputs {
+		for i, r := range rules {
+			got := FindLinks(text, []IssueRule{r})
+			var want []TextLink
+			for _, m := range compiled[i].FindAllStringSubmatchIndex(text, -1) {
+				want = append(want, TextLink{
+					Start: m[0],
+					End:   m[1],
+					Label: text[m[0]:m[1]],
+					URL:   string(compiled[i].ExpandString(nil, r.URLTemplate, text, m)),
+				})
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("rule %q on %q:\ngot  %+v\nwant %+v", r.Pattern, text, got, want)
+			}
+		}
+	}
+}

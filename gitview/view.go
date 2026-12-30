@@ -1403,22 +1403,83 @@ func (v *View) sectionView(cx *core.Scope) core.Node {
 	}}
 }
 
-// dialogs are the view's dialogs, each shown while open.
+// dialogs are the view's dialogs, each mounted lazily on first open so closed
+// dialogs allocate no overlays or subscriptions at startup or on unrelated
+// view invalidations. Once opened, a dialog stays mounted so close transitions
+// and focus restoration keep working.
 func (v *View) dialogs(cx *core.Scope) core.Node {
-	return core.Group{
-		v.syncDialogView(cx), v.stashDialogView(cx), v.applyStashDialog(cx), v.stashRenameDialogView(cx),
-		v.stashDeletionDialogView(cx), v.refDeletionDialog(cx), v.discardDialog(cx), v.discardChangeDialog(cx),
-		v.restoreFileDialog(cx), v.abortOperationDialog(cx), v.refActionDialog(cx), v.remoteDialogView(cx),
-		v.remoteDeletionDialog(cx), v.staleBranchesDialogView(cx), v.rebaseDialogView(cx), v.resetDialogView(cx),
-		v.cherryPickDialogView(cx), v.revertDialogView(cx), v.pushTagDialogView(cx), v.fileHistoryDialogView(cx),
-		v.blameDialogView(cx), v.historySearchDialogView(cx), v.interactiveRebaseDialogView(cx), v.bulkDialogView(cx),
-		v.ignoreDialogView(cx), v.stopTrackingDialogView(cx), v.applyPatchDialogView(cx),
-		v.activityDialogView(cx), v.repoSettingsDialogView(cx), v.submoduleAddDialogView(cx),
-		v.submoduleRemoveDialogView(cx), v.conflictResolverDialogView(cx),
-		v.gitFlowInitDialogView(cx), v.gitFlowDialogView(cx), v.lfsDialogView(cx),
-		v.prsDialogView(cx), v.statsDialogView(cx),
-		v.stashClearDialogView(cx), v.stashBranchDialogView(cx), v.worktreeRemoveDialogView(cx),
-		v.rewordDialogView(cx), v.multiCommitDialogView(cx),
+	type lazyDialog struct {
+		open  *bool
+		build func(*core.Scope) core.Node
+	}
+	entries := [...]lazyDialog{
+		{&v.dialog.open, v.syncDialogView},
+		{&v.stashDialog.open, v.stashDialogView},
+		{&v.applyStash.open, v.applyStashDialog},
+		{&v.stashRename.open, v.stashRenameDialogView},
+		{&v.stashDeletion.open, v.stashDeletionDialogView},
+		{&v.deletion.open, v.refDeletionDialog},
+		{&v.discarding.open, v.discardDialog},
+		{&v.discardChange.open, v.discardChangeDialog},
+		{&v.restoring.open, v.restoreFileDialog},
+		{&v.abortingOperation, v.abortOperationDialog},
+		{&v.action.open, v.refActionDialog},
+		{&v.remoteDialog.open, v.remoteDialogView},
+		{&v.remoteDeletion.open, v.remoteDeletionDialog},
+		{&v.stale.open, v.staleBranchesDialogView},
+		{&v.rebase.open, v.rebaseDialogView},
+		{&v.reset.open, v.resetDialogView},
+		{&v.cherryPick.open, v.cherryPickDialogView},
+		{&v.revert.open, v.revertDialogView},
+		{&v.pushTag.open, v.pushTagDialogView},
+		{&v.fileHistory.open, v.fileHistoryDialogView},
+		{&v.blame.open, v.blameDialogView},
+		{&v.search.open, v.historySearchDialogView},
+		{&v.interactive.open, v.interactiveRebaseDialogView},
+		{&v.bulk.open, v.bulkDialogView},
+		{&v.ignoreDialog.open, v.ignoreDialogView},
+		{&v.stopTracking.open, v.stopTrackingDialogView},
+		{&v.applyPatch.open, v.applyPatchDialogView},
+		{&v.activityUI.open, v.activityDialogView},
+		{&v.repoSettings.open, v.repoSettingsDialogView},
+		{&v.submoduleAdd.open, v.submoduleAddDialogView},
+		{&v.submoduleRemove.open, v.submoduleRemoveDialogView},
+		{&v.conflictResolver.open, v.conflictResolverDialogView},
+		{&v.gitFlowInit.open, v.gitFlowInitDialogView},
+		{&v.gitFlow.open, v.gitFlowDialogView},
+		{&v.lfs.open, v.lfsDialogView},
+		{&v.prs.open, v.prsDialogView},
+		{&v.stats.open, v.statsDialogView},
+		{&v.stashClear.open, v.stashClearDialogView},
+		{&v.stashBranch.open, v.stashBranchDialogView},
+		{&v.worktreeRemove.open, v.worktreeRemoveDialogView},
+		{&v.rewordDialog.open, v.rewordDialogView},
+		{&v.multiCommit.open, v.multiCommitDialogView},
+	}
+	var mounted uint64
+	mountedMask := core.NewMemo(cx, func() uint64 {
+		v.track()
+		for i := range entries {
+			if *entries[i].open {
+				mounted |= uint64(1) << uint(i)
+			}
+		}
+		return mounted
+	})
+	return core.Show{
+		When: func() bool { return mountedMask.Get() != 0 },
+		Then: func(cx *core.Scope) core.Node {
+			nodes := make(core.Group, len(entries))
+			for i := range entries {
+				bit := uint64(1) << uint(i)
+				build := entries[i].build
+				nodes[i] = core.Show{
+					When: func() bool { return mountedMask.Get()&bit != 0 },
+					Then: build,
+				}
+			}
+			return nodes
+		},
 	}
 }
 

@@ -30,13 +30,22 @@ type changeNode struct {
 	dirIdx int32
 }
 
+type changeChild struct {
+	key  string
+	node *changeNode
+}
+
 type changeTreeScratch struct {
 	dirs     []*changeNode
 	head     []int32
 	tail     []int32
 	count    []int32
 	edgeKey  []string
+	edgeNode []*changeNode
 	edgeNext []int32
+	entries  []changeChild
+	dirOff   []int32
+	dirLen   []int32
 }
 
 var changeTreeScratchPool = sync.Pool{
@@ -50,7 +59,11 @@ func getChangeTreeScratch() *changeTreeScratch {
 	sc.tail = append(sc.tail[:0], -1)
 	sc.count = append(sc.count[:0], 0)
 	sc.edgeKey = sc.edgeKey[:0]
+	sc.edgeNode = sc.edgeNode[:0]
 	sc.edgeNext = sc.edgeNext[:0]
+	sc.entries = sc.entries[:0]
+	sc.dirOff = sc.dirOff[:0]
+	sc.dirLen = sc.dirLen[:0]
 	return sc
 }
 
@@ -77,8 +90,26 @@ func putChangeTreeScratch(sc *changeTreeScratch) {
 		clear(sc.edgeKey)
 		sc.edgeKey = sc.edgeKey[:0]
 	}
+	if cap(sc.edgeNode) > maxItems {
+		sc.edgeNode = nil
+	} else {
+		clear(sc.edgeNode)
+		sc.edgeNode = sc.edgeNode[:0]
+	}
 	if cap(sc.edgeNext) > maxItems {
 		sc.edgeNext = nil
+	}
+	if cap(sc.entries) > maxItems {
+		sc.entries = nil
+	} else {
+		clear(sc.entries)
+		sc.entries = sc.entries[:0]
+	}
+	if cap(sc.dirOff) > maxItems {
+		sc.dirOff = nil
+	}
+	if cap(sc.dirLen) > maxItems {
+		sc.dirLen = nil
 	}
 	changeTreeScratchPool.Put(sc)
 }
@@ -93,9 +124,10 @@ func (sc *changeTreeScratch) addDir(n *changeNode) int32 {
 	return id
 }
 
-func (sc *changeTreeScratch) addChild(parentID int32, key string) {
+func (sc *changeTreeScratch) addChild(parentID int32, key string, node *changeNode) {
 	edgeID := int32(len(sc.edgeKey))
 	sc.edgeKey = append(sc.edgeKey, key)
+	sc.edgeNode = append(sc.edgeNode, node)
 	sc.edgeNext = append(sc.edgeNext, -1)
 	if sc.head[parentID] < 0 {
 		sc.head[parentID] = edgeID
@@ -162,19 +194,26 @@ func newChangeTree(files []FileChange) changeTree {
 	sc := getChangeTreeScratch()
 	defer putChangeTreeScratch(sc)
 
+	var areaIDs [3]int32
+	areaIDs[AreaStaged] = -1
+	areaIDs[AreaUnstaged] = -1
+	lastDir := ""
+	var lastDirID int32 = -1
+
 	for idx, f := range files {
 		parent := areaKeys[f.Area]
 		var parentID int32
 		if parent != "" {
-			parentNode := t.nodes[parent]
-			if parentNode == nil {
-				parentNode = allocDir()
+			id := areaIDs[f.Area]
+			if id < 0 {
+				parentNode := allocDir()
 				parentNode.area = f.Area
-				sc.addDir(parentNode)
+				id = sc.addDir(parentNode)
+				areaIDs[f.Area] = id
 				t.nodes[parent] = parentNode
-				sc.addChild(0, parent)
+				sc.addChild(0, parent, parentNode)
 			}
-			parentID = parentNode.dirIdx
+			parentID = id
 		}
 		var key string
 		if parent == "" {
@@ -184,66 +223,148 @@ func newChangeTree(files []FileChange) changeTree {
 			key = keySlab[keyOff : keyOff+klen]
 			keyOff += klen
 		}
-		for i := len(parent); i < len(key); i++ {
-			if key[i] != '/' {
+		// Fast path for sorted file lists: reuse the previous file's parent
+		// directory when key sits directly under it.
+		if lastDirID >= 0 && len(key) > len(lastDir) && strings.HasPrefix(key, lastDir) {
+			tail := key[len(lastDir):]
+			if strings.IndexByte(tail, '/') < 0 {
+				fn := &fileSlab[idx]
+				fn.name = tail
+				fn.file = f
+				t.nodes[key] = fn
+				sc.addChild(lastDirID, key, fn)
 				continue
 			}
+		}
+		pos := len(parent)
+		for {
+			slash := strings.IndexByte(key[pos:], '/')
+			if slash < 0 {
+				break
+			}
+			i := pos + slash
 			dir := key[:i+1]
 			dn := t.nodes[dir]
 			if dn == nil {
 				dn = allocDir()
-				dn.name = key[len(parent):i]
+				dn.name = key[pos:i]
 				sc.addDir(dn)
 				t.nodes[dir] = dn
-				sc.addChild(parentID, dir)
+				sc.addChild(parentID, dir, dn)
 			}
 			parent = dir
 			parentID = dn.dirIdx
+			pos = i + 1
+		}
+		if pos > len(areaKeys[f.Area]) {
+			lastDir = key[:pos]
+			lastDirID = parentID
 		}
 		fn := &fileSlab[idx]
-		fn.name = key[len(parent):]
+		fn.name = key[pos:]
 		fn.file = f
 		t.nodes[key] = fn
-		sc.addChild(parentID, key)
+		sc.addChild(parentID, key, fn)
 	}
-	// Pack every directory's children slice into one contiguous slab.
-	childSlab := make([]string, len(sc.edgeKey))
+	// Flatten each directory's linked edges into contiguous changeChild slices
+	// in sc.entries so compacting and sorting need zero map lookups.
+	numEdges := len(sc.edgeKey)
+	if cap(sc.entries) < numEdges {
+		sc.entries = make([]changeChild, numEdges)
+	} else {
+		sc.entries = sc.entries[:numEdges]
+	}
+	numDirs := len(sc.dirs)
+	if cap(sc.dirOff) < numDirs {
+		sc.dirOff = make([]int32, numDirs)
+		sc.dirLen = make([]int32, numDirs)
+	} else {
+		sc.dirOff = sc.dirOff[:numDirs]
+		sc.dirLen = sc.dirLen[:numDirs]
+	}
 	off := 0
-	if nRoot := int(sc.count[0]); nRoot > 0 {
-		roots := childSlab[off : off+nRoot : off+nRoot]
-		k := 0
-		for e := sc.head[0]; e >= 0; e = sc.edgeNext[e] {
-			roots[k] = sc.edgeKey[e]
-			k++
-		}
-		t.roots = roots
-		off += nRoot
-	}
-	for id := 1; id < len(sc.dirs); id++ {
+	for id := 0; id < numDirs; id++ {
 		cnt := int(sc.count[id])
-		if cnt == 0 {
-			sc.dirs[id].children = []string{}
-			continue
-		}
-		ch := childSlab[off : off+cnt : off+cnt]
-		k := 0
+		sc.dirOff[id] = int32(off)
+		sc.dirLen[id] = int32(cnt)
+		k := off
 		for e := sc.head[id]; e >= 0; e = sc.edgeNext[e] {
-			ch[k] = sc.edgeKey[e]
+			sc.entries[k] = changeChild{key: sc.edgeKey[e], node: sc.edgeNode[e]}
 			k++
 		}
-		sc.dirs[id].children = ch
 		off += cnt
 	}
-	if len(t.roots) > 0 && t.nodes[t.roots[0]].area != AreaAll {
-		// The staged files come last, above the commit's message.
-		slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[b].area, t.nodes[a].area) })
-		for _, key := range t.roots {
-			n := t.nodes[key]
-			n.children = t.compact(n.children)
+	// Pack final compacted children keys into one contiguous slab.
+	childSlab := make([]string, numEdges)
+	slabOff := 0
+	var compactDir func(dirID int32) []string
+	compactDir = func(dirID int32) []string {
+		o := int(sc.dirOff[dirID])
+		n := int(sc.dirLen[dirID])
+		if n == 0 {
+			return []string{}
 		}
+		slice := sc.entries[o : o+n]
+		for i := range slice {
+			key, nd := slice[i].key, slice[i].node
+			if nd.dirIdx == 0 {
+				continue
+			}
+			// Merge single-directory chains without map lookups.
+			curID := nd.dirIdx
+			if sc.dirLen[curID] == 1 {
+				first := sc.entries[sc.dirOff[curID]]
+				if first.node.dirIdx != 0 {
+					startOff := len(key) - 1 - len(nd.name)
+					for sc.dirLen[curID] == 1 {
+						next := sc.entries[sc.dirOff[curID]]
+						if next.node.dirIdx == 0 {
+							break
+						}
+						delete(t.nodes, key)
+						key, nd = next.key, next.node
+						curID = nd.dirIdx
+					}
+					nd.name = key[startOff : len(key)-1]
+					slice[i] = changeChild{key: key, node: nd}
+				}
+			}
+			nd.children = compactDir(curID)
+		}
+		if n > 1 {
+			slices.SortFunc(slice, func(a, b changeChild) int {
+				da, db := a.node.dirIdx != 0, b.node.dirIdx != 0
+				if da != db {
+					if da {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Compare(a.node.name, b.node.name)
+			})
+		}
+		out := childSlab[slabOff : slabOff+n : slabOff+n]
+		for i, c := range slice {
+			out[i] = c.key
+		}
+		slabOff += n
+		return out
+	}
+
+	rootSlice := sc.entries[sc.dirOff[0] : sc.dirOff[0]+sc.dirLen[0]]
+	if len(rootSlice) > 0 && rootSlice[0].node.area != AreaAll {
+		// The staged files come last, above the commit's message.
+		slices.SortFunc(rootSlice, func(a, b changeChild) int { return cmp.Compare(b.node.area, a.node.area) })
+		roots := childSlab[slabOff : slabOff+len(rootSlice) : slabOff+len(rootSlice)]
+		slabOff += len(rootSlice)
+		for i, c := range rootSlice {
+			roots[i] = c.key
+			c.node.children = compactDir(c.node.dirIdx)
+		}
+		t.roots = roots
 		return t
 	}
-	t.roots = t.compact(t.roots)
+	t.roots = compactDir(0)
 	return t
 }
 
@@ -290,49 +411,14 @@ func newFlatChangeTree(files []FileChange) changeTree {
 		slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[b].area, t.nodes[a].area) })
 		for _, key := range t.roots {
 			n := t.nodes[key]
-			slices.SortFunc(n.children, func(a, b string) int { return cmp.Compare(t.nodes[a].name, t.nodes[b].name) })
+			// All keys under an area share the same fixed area prefix, so
+			// lexicographic order on key equals lexicographic order on name.
+			slices.Sort(n.children)
 		}
 		return t
 	}
-	slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[a].name, t.nodes[b].name) })
+	slices.Sort(t.roots)
 	return t
-}
-
-// compact merges single-directory chains and sorts directories before files.
-func (t changeTree) compact(keys []string) []string {
-	for i, key := range keys {
-		n := t.nodes[key]
-		if n.children == nil {
-			continue
-		}
-		if len(n.children) == 1 && t.nodes[n.children[0]].children != nil {
-			startOff := len(key) - 1 - len(n.name)
-			for len(n.children) == 1 && t.nodes[n.children[0]].children != nil {
-				child := n.children[0]
-				c := t.nodes[child]
-				delete(t.nodes, key)
-				key, n = child, c
-			}
-			n.name = key[startOff : len(key)-1]
-		}
-		keys[i] = key
-		n.children = t.compact(n.children)
-	}
-	if len(keys) <= 1 {
-		return keys
-	}
-	slices.SortFunc(keys, func(a, b string) int {
-		na, nb := t.nodes[a], t.nodes[b]
-		da, db := na.children != nil, nb.children != nil
-		if da != db {
-			if da {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(na.name, nb.name)
-	})
-	return keys
 }
 
 // children returns a directory's rows, or nil for a file.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"sync"
@@ -12,31 +13,77 @@ import (
 
 const maxCompiledIssueRegexps = 256
 
-var issueRegexpCache = struct {
-	mu sync.RWMutex
-	m  map[string]*regexp.Regexp
-}{
-	m: make(map[string]*regexp.Regexp, 16),
+type compiledIssuePattern struct {
+	re         *regexp.Regexp
+	reqLiteral string
 }
 
-func compileIssuePattern(pattern string) (*regexp.Regexp, error) {
+var issueRegexpCache = struct {
+	mu sync.RWMutex
+	m  map[string]compiledIssuePattern
+}{
+	m: make(map[string]compiledIssuePattern, 16),
+}
+
+// requiredRegexLiteral extracts the longest case-sensitive literal substring
+// that must appear in every match of a parsed Perl regexp AST, using stdlib
+// regexp/syntax. Empty string means no safe literal pre-filter was found.
+func requiredRegexLiteral(re *syntax.Regexp) string {
+	if re == nil {
+		return ""
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase == 0 && len(re.Rune) > 0 {
+			return string(re.Rune)
+		}
+		return ""
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) > 0 {
+			return requiredRegexLiteral(re.Sub[0])
+		}
+		return ""
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) > 0 {
+			return requiredRegexLiteral(re.Sub[0])
+		}
+		return ""
+	case syntax.OpConcat:
+		best := ""
+		for _, sub := range re.Sub {
+			if lit := requiredRegexLiteral(sub); len(lit) > len(best) {
+				best = lit
+			}
+		}
+		return best
+	default:
+		return ""
+	}
+}
+
+func compileIssuePattern(pattern string) (compiledIssuePattern, error) {
 	issueRegexpCache.mu.RLock()
-	re, ok := issueRegexpCache.m[pattern]
+	entry, ok := issueRegexpCache.m[pattern]
 	issueRegexpCache.mu.RUnlock()
 	if ok {
-		return re, nil
+		return entry, nil
 	}
 	compiled, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, err
+		return compiledIssuePattern{}, err
 	}
+	var reqLit string
+	if parsed, parseErr := syntax.Parse(pattern, syntax.Perl); parseErr == nil {
+		reqLit = requiredRegexLiteral(parsed.Simplify())
+	}
+	entry = compiledIssuePattern{re: compiled, reqLiteral: reqLit}
 	issueRegexpCache.mu.Lock()
 	if len(issueRegexpCache.m) >= maxCompiledIssueRegexps {
 		clear(issueRegexpCache.m)
 	}
-	issueRegexpCache.m[pattern] = compiled
+	issueRegexpCache.m[pattern] = entry
 	issueRegexpCache.mu.Unlock()
-	return compiled, nil
+	return entry, nil
 }
 
 // IssueRule matches issue or ticket identifiers in commit messages and expands
@@ -143,10 +190,14 @@ func FindLinks(text string, rules []IssueRule) []TextLink {
 		if strings.TrimSpace(rule.Pattern) == "" || strings.TrimSpace(rule.URLTemplate) == "" {
 			continue
 		}
-		re, err := compileIssuePattern(rule.Pattern)
+		entry, err := compileIssuePattern(rule.Pattern)
 		if err != nil {
 			continue
 		}
+		if entry.reqLiteral != "" && !strings.Contains(text, entry.reqLiteral) {
+			continue
+		}
+		re := entry.re
 		matches := re.FindAllStringSubmatchIndex(text, -1)
 		for _, m := range matches {
 			if len(m) < 2 {

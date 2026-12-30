@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -47,21 +45,14 @@ func (v *View) prClient(repo hosting.RepoRef) hosting.Client {
 }
 
 // defaultHostingRemote returns the tracked or default remote name and its
-// parsed hosting.RepoRef when hosted on a recognized provider.
+// parsed hosting.RepoRef when hosted on a recognized provider, using the
+// repository's cached hosting metadata.
 func (v *View) defaultHostingRemote() (string, hosting.RepoRef, bool) {
-	remote := refRemote(v.repo.github, v.tracking.Upstream)
-	if remote == "" {
-		remote = (Remotes{Names: slices.Sorted(maps.Keys(v.repo.remoteURLs))}).DefaultRemote()
-	}
-	url := v.repo.remoteURLs[remote]
-	if url == "" {
+	v.ensureHostingCache()
+	if !v.repo.hostingRepoOK {
 		return "", hosting.RepoRef{}, false
 	}
-	repo, ok := hosting.ParseRemoteURL(url)
-	if !ok {
-		return "", hosting.RepoRef{}, false
-	}
-	return remote, repo, true
+	return v.repo.hostingRemoteName, v.repo.hostingRepo, true
 }
 
 // hostingRepoForURL parses rawURL and returns its RepoRef when it belongs to

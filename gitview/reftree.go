@@ -215,13 +215,33 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 	sc := getRefTreeScratch(&root)
 	defer putRefTreeScratch(sc)
 
+	lastFolder := ""
+	var lastFolderID int32 = -1
 	for idx, ref := range refs {
 		var parentID int32
 		lastSlash := -1
-		for i := range len(ref.Name) {
-			if ref.Name[i] != '/' {
+		if lastFolderID > 0 && !sortByDate && len(ref.Name) > len(lastFolder)+1 && ref.Name[len(lastFolder)] == '/' && strings.HasPrefix(ref.Name, lastFolder) {
+			tail := ref.Name[len(lastFolder)+1:]
+			if strings.IndexByte(tail, '/') < 0 {
+				leaf := &leafSlab[idx]
+				leaf.name = tail
+				leaf.path = ref.Name
+				leaf.hash = ref.Hash
+				leaf.upstream = ref.Upstream
+				leaf.ahead = ref.Ahead
+				leaf.behind = ref.Behind
+				leaf.date = ref.Date
+				sc.addChild(lastFolderID, leaf)
 				continue
 			}
+		}
+		pos := 0
+		for {
+			slash := strings.IndexByte(ref.Name[pos:], '/')
+			if slash < 0 {
+				break
+			}
+			i := pos + slash
 			path := ref.Name[:i]
 			folderID, exists := folders[path]
 			var folder *refNode
@@ -235,11 +255,16 @@ func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 			} else {
 				folder = sc.dirs[folderID]
 			}
-			if ref.Date.After(folder.date) {
+			if sortByDate && ref.Date.After(folder.date) {
 				folder.date = ref.Date
 			}
 			parentID = folderID
 			lastSlash = i
+			pos = i + 1
+		}
+		if lastSlash >= 0 {
+			lastFolder = ref.Name[:lastSlash]
+			lastFolderID = parentID
 		}
 		leaf := &leafSlab[idx]
 		leaf.name = ref.Name[lastSlash+1:]
@@ -331,15 +356,14 @@ func addRefFolderSorted(nodes []*refNode, path string, sortByDate bool) []*refNo
 // filterRefs keeps the refs whose name contains query, ignoring case, and
 // the folders leading to them. An empty query keeps every ref.
 func filterRefs(nodes []*refNode, query string) []*refNode {
-	query = strings.ToLower(query)
-	if query == "" {
+	pq := prepareFoldQuery(query)
+	if pq.lower == "" {
 		return nodes
 	}
 	stackPtr := filterRefsStackPool.Get().(*[]*refNode)
 	state := filterRefsState{
-		lowerQuery: query,
-		asciiQuery: isASCII(query),
-		stack:      (*stackPtr)[:0],
+		query: pq,
+		stack: (*stackPtr)[:0],
 	}
 	out := state.filter(nodes)
 	if cap(state.stack) <= 1<<14 {
@@ -351,8 +375,7 @@ func filterRefs(nodes []*refNode, query string) []*refNode {
 }
 
 type filterRefsState struct {
-	lowerQuery string
-	asciiQuery bool
+	query      foldQuery
 	stack      []*refNode
 	folderSlab []refNode
 	ptrSlab    []*refNode
@@ -384,7 +407,7 @@ func (st *filterRefsState) filter(nodes []*refNode) []*refNode {
 	mark := len(st.stack)
 	for _, n := range nodes {
 		if n.children == nil {
-			if containsFoldPrepared(n.path, st.lowerQuery, st.asciiQuery) {
+			if st.query.contains(n.path) {
 				st.stack = append(st.stack, n)
 			}
 			continue
@@ -410,16 +433,186 @@ func isASCII(s string) bool {
 	return true
 }
 
+// foldQuery precomputes an anchor byte for stdlib strings.IndexByte-accelerated
+// case-insensitive substring checks matching strings.Contains(strings.ToLower(s), q).
+// In Go's unicode.ToLower, only U+0130 ('İ' -> 'i') and U+212A ('K' -> 'k') map
+// non-ASCII runes to ASCII bytes, so any other ASCII byte can be anchored directly
+// via strings.IndexByte without scanning the haystack for ASCII first.
+type foldQuery struct {
+	lower     string
+	ascii     bool
+	noIK      bool
+	anchorIdx int
+	anchorLo  byte
+	anchorHi  byte // 0 when anchorLo is not an ASCII letter
+}
+
+// asciiLetterRank ranks lowercase ASCII letters by approximate rarity in code
+// and commit messages (smaller = rarer = better anchor for strings.IndexByte).
+var asciiLetterRank = [26]uint8{
+	'a' - 'a': 22, 'b' - 'a': 9, 'c' - 'a': 15, 'd' - 'a': 14, 'e' - 'a': 25,
+	'f' - 'a': 8, 'g' - 'a': 10, 'h' - 'a': 11, 'i' - 'a': 26, 'j' - 'a': 3,
+	'k' - 'a': 26, 'l' - 'a': 17, 'm' - 'a': 12, 'n' - 'a': 20, 'o' - 'a': 21,
+	'p' - 'a': 13, 'q' - 'a': 0, 'r' - 'a': 18, 's' - 'a': 19, 't' - 'a': 24,
+	'u' - 'a': 16, 'v' - 'a': 4, 'w' - 'a': 6, 'x' - 'a': 2, 'y' - 'a': 7,
+	'z' - 'a': 1,
+}
+
+func prepareFoldQuery(query string) foldQuery {
+	lower := strings.ToLower(query)
+	if lower == "" {
+		return foldQuery{}
+	}
+	ascii := isASCII(lower)
+	if !ascii {
+		return foldQuery{lower: lower}
+	}
+	noIK := true
+	anchorIdx := -1
+	bestRank := uint8(255)
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		if c == 'i' || c == 'k' {
+			noIK = false
+			continue
+		}
+		var rank uint8
+		switch {
+		case c >= 'a' && c <= 'z':
+			rank = 1 + asciiLetterRank[c-'a']
+		case c == ' ':
+			// Space is the most frequent byte in commit messages; only use it
+			// as a last resort when no rarer anchor exists.
+			rank = 250
+		default:
+			// Non-space punctuation/digit needs only a single strings.IndexByte.
+			rank = 0
+		}
+		if rank < bestRank {
+			bestRank = rank
+			anchorIdx = i
+		}
+	}
+	pq := foldQuery{
+		lower:     lower,
+		ascii:     true,
+		noIK:      noIK,
+		anchorIdx: anchorIdx,
+	}
+	if anchorIdx >= 0 {
+		pq.anchorLo = lower[anchorIdx]
+		if pq.anchorLo >= 'a' && pq.anchorLo <= 'z' {
+			pq.anchorHi = pq.anchorLo - ('a' - 'A')
+		}
+	}
+	return pq
+}
+
+func (q foldQuery) matchWindowASCII(s string, start int) bool {
+	lower := q.lower
+	for j := 0; j < len(lower); j++ {
+		c := s[start+j]
+		if c >= 0x80 {
+			return false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[j] {
+			return false
+		}
+	}
+	return true
+}
+
+func (q foldQuery) contains(s string) bool {
+	n := len(q.lower)
+	if n == 0 {
+		return true
+	}
+	if !q.ascii {
+		return strings.Contains(strings.ToLower(s), q.lower)
+	}
+	// Every source rune lowercasing to an ASCII byte occupies >= 1 byte in UTF-8.
+	if len(s) < n {
+		return false
+	}
+	if q.anchorIdx >= 0 {
+		off := q.anchorIdx
+		end := len(s) - (n - 1 - q.anchorIdx)
+		checkedASCII := q.noIK
+		if q.anchorHi == 0 {
+			// Non-letter ASCII anchor: single SIMD strings.IndexByte search.
+			for off < end {
+				idx := strings.IndexByte(s[off:end], q.anchorLo)
+				if idx < 0 {
+					return false
+				}
+				if !checkedASCII {
+					if !isASCII(s) {
+						return strings.Contains(strings.ToLower(s), q.lower)
+					}
+					checkedASCII = true
+				}
+				pos := off + idx
+				if q.matchWindowASCII(s, pos-q.anchorIdx) {
+					return true
+				}
+				off = pos + 1
+			}
+			return false
+		}
+		// Letter ASCII anchor (neither 'i' nor 'k'): search lowercase first, then
+		// only scan the prefix before lo (or full sub if lo < 0) for uppercase.
+		for off < end {
+			sub := s[off:end]
+			lo := strings.IndexByte(sub, q.anchorLo)
+			var idx int
+			if lo == 0 {
+				idx = 0
+			} else if lo > 0 {
+				if hi := strings.IndexByte(sub[:lo], q.anchorHi); hi >= 0 {
+					idx = hi
+				} else {
+					idx = lo
+				}
+			} else {
+				idx = strings.IndexByte(sub, q.anchorHi)
+				if idx < 0 {
+					return false
+				}
+			}
+			if !checkedASCII {
+				if !isASCII(s) {
+					return strings.Contains(strings.ToLower(s), q.lower)
+				}
+				checkedASCII = true
+			}
+			pos := off + idx
+			if q.matchWindowASCII(s, pos-q.anchorIdx) {
+				return true
+			}
+			off = pos + 1
+		}
+		return false
+	}
+	return containsFoldPreparedSlow(s, q.lower)
+}
+
 // containsFoldPrepared reports whether strings.ToLower(s) contains lowerQuery
 // (already lowercased), avoiding allocations for ASCII strings.
 func containsFoldPrepared(s, lowerQuery string, asciiQuery bool) bool {
-	n := len(lowerQuery)
-	if n == 0 {
+	if len(lowerQuery) == 0 {
 		return true
 	}
 	if !asciiQuery {
 		return strings.Contains(strings.ToLower(s), lowerQuery)
 	}
+	return prepareFoldQuery(lowerQuery).contains(s)
+}
+
+func containsFoldPreparedSlow(s, lowerQuery string) bool {
+	n := len(lowerQuery)
 	if len(s) < n {
 		if !isASCII(s) {
 			return strings.Contains(strings.ToLower(s), lowerQuery)
@@ -428,56 +621,28 @@ func containsFoldPrepared(s, lowerQuery string, asciiQuery bool) bool {
 	}
 	q0 := lowerQuery[0]
 	limit := len(s) - n
-	if q0 >= 'a' && q0 <= 'z' {
-		for i := 0; i <= limit; i++ {
-			c := s[i]
-			if c >= 0x80 {
-				return strings.Contains(strings.ToLower(s), lowerQuery)
-			}
-			if (c | 0x20) == q0 {
-				match := true
-				for j := 1; j < n; j++ {
-					sc := s[i+j]
-					if sc >= 0x80 {
-						return strings.Contains(strings.ToLower(s), lowerQuery)
-					}
-					if sc >= 'A' && sc <= 'Z' {
-						sc += 'a' - 'A'
-					}
-					if sc != lowerQuery[j] {
-						match = false
-						break
-					}
-				}
-				if match {
-					return true
-				}
-			}
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerQuery)
 		}
-	} else {
-		for i := 0; i <= limit; i++ {
-			c := s[i]
-			if c >= 0x80 {
-				return strings.Contains(strings.ToLower(s), lowerQuery)
+		if (c | 0x20) == q0 {
+			match := true
+			for j := 1; j < n; j++ {
+				sc := s[i+j]
+				if sc >= 0x80 {
+					return strings.Contains(strings.ToLower(s), lowerQuery)
+				}
+				if sc >= 'A' && sc <= 'Z' {
+					sc += 'a' - 'A'
+				}
+				if sc != lowerQuery[j] {
+					match = false
+					break
+				}
 			}
-			if c == q0 {
-				match := true
-				for j := 1; j < n; j++ {
-					sc := s[i+j]
-					if sc >= 0x80 {
-						return strings.Contains(strings.ToLower(s), lowerQuery)
-					}
-					if sc >= 'A' && sc <= 'Z' {
-						sc += 'a' - 'A'
-					}
-					if sc != lowerQuery[j] {
-						match = false
-						break
-					}
-				}
-				if match {
-					return true
-				}
+			if match {
+				return true
 			}
 		}
 	}
