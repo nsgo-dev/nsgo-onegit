@@ -74,8 +74,7 @@ type Options struct {
 	// shows and hands to the hooks below are the host's, except temporary
 	// copies of files from commits and stashes, written on this machine.
 	Host host.Host
-	// Language picks the built-in strings: a Chinese tag such as "zh-Hans"
-	// picks Chinese, anything else English.
+	// Language picks the built-in strings: a Chinese tag such as "zh-Hans" picks Chinese, a Japanese one such as "ja" Japanese, anything else English.
 	Language string
 	// AvatarDir caches commit authors' GitHub or Gravatar pictures; empty
 	// draws initials only and never downloads.

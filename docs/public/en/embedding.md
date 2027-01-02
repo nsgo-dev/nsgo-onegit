@@ -31,7 +31,7 @@ func Root(cx *core.Scope) core.Node {
 - If your app shows the toolbar while `Node` is not mounted (such as across tabs), mount `view.Dialogs()` once at the window root; while it is mounted, `Node` omits its own copy.
 - The view never polls. Call `Reload` after changes it cannot know about, and `Close` when you discard it.
 
-Colors follow your NSGo theme. `Options.Language` picks English or Chinese strings, and `SetLanguage` changes them later.
+Colors follow your NSGo theme. `Options.Language` picks English, Chinese or Japanese strings, and `SetLanguage` changes them later.
 
 ## What your app provides
 
