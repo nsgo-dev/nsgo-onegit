@@ -54,7 +54,7 @@ func (s *settings) gitView() *gitview.View {
 		Dispatch: s.post,
 		// The title bar follows the view, such as its GitHub page.
 		Invalidate: s.invalidate,
-		Language:   s.language(),
+		Language:   s.viewLanguage(),
 		// Without a window, as in tests, failures stay unshown.
 		Toaster:   s.toasts,
 		AvatarDir: avatars,
@@ -300,7 +300,7 @@ func (s *settings) root(cx *core.Scope) core.Node {
 	s.systemLanguage = core.Untracked(cx, cx.Env().Locale)
 	s.attach(cx)
 	if s.repo.view != nil {
-		s.repo.view.SetLanguage(s.language())
+		s.repo.view.SetLanguage(s.viewLanguage())
 	}
 	// The warm palette of NSGo's Warm Dusk theme.
 	cx.SetTheme(ui.WarmDuskTheme())
@@ -320,7 +320,7 @@ func (s *settings) root(cx *core.Scope) core.Node {
 	})
 	cx.Effect(func() {
 		s.track()
-		language := s.language()
+		language := s.viewLanguage()
 		cx.Untrack(func() {
 			if s.repo.view != nil {
 				s.repo.view.SetLanguage(language)

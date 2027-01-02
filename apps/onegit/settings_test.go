@@ -132,14 +132,17 @@ func TestAppearanceAndLanguage(t *testing.T) {
 }
 
 func TestSystemLanguage(t *testing.T) {
-	for _, locale := range []string{"zh-CN", "zh_Hans_SG", "en-US", "fr-FR"} {
+	for _, locale := range []string{"zh-CN", "zh_Hans_SG", "en-US", "fr-FR", "ja-JP"} {
 		s := &settings{systemLanguage: locale}
-		want := "Settings"
+		want, view := "Settings", "en"
 		if strings.HasPrefix(locale, "zh") {
-			want = "设置"
+			want, view = "设置", "zh-Hans"
 		}
 		if s.text("设置") != want {
 			t.Fatalf("incorrect system language for %s", locale)
+		}
+		if got := s.viewLanguage(); got != view {
+			t.Fatalf("the Git view shows %s for %s, want the window's %s", got, locale, view)
 		}
 	}
 }

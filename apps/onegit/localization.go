@@ -14,6 +14,14 @@ func (s *settings) text(zh string) string {
 	return zh
 }
 
+// viewLanguage is the language the Git view shows: the window's, as the view speaks some that the window does not.
+func (s *settings) viewLanguage() string {
+	if strings.HasPrefix(strings.ToLower(s.language()), "zh") {
+		return "zh-Hans"
+	}
+	return "en"
+}
+
 var english = map[string]string{
 	"搜索项目与设置": "Search projects and settings", "搜索…": "Search…", "搜索项目与设置…": "Search projects and settings…", "命令面板": "Command palette", "没有匹配的项目或设置": "No matching projects or settings",
 	"正在读取 worktree…": "Loading worktrees…", "读取 worktree 失败：": "Could not load worktrees: ",

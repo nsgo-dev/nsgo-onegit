@@ -31,7 +31,7 @@ func Root(cx *core.Scope) core.Node {
 - 如果应用在未挂载 `Node` 时也显示工具栏（例如在多个标签页之间），可在窗口根部挂载一次 `view.Dialogs()`；挂载期间 `Node` 会省略自身副本。
 - 视图从不轮询。发生它无法得知的更改后调用 `Reload`，丢弃视图时调用 `Close`。
 
-颜色跟随你的 NSGo 主题。`Options.Language` 选择英文或中文文案，之后可用 `SetLanguage` 修改。
+颜色跟随你的 NSGo 主题。`Options.Language` 选择英文、中文或日文文案，之后可用 `SetLanguage` 修改。
 
 ## 应用需要提供的内容
 
